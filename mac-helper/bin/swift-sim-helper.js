@@ -159,9 +159,6 @@ function initializeCompatibilityRuntime({ announceReadyBuild } = {}) {
         loadPairing: () => pairingStore.current(),
       });
     },
-    privateDeliveryBaseURL: () => setupStatusRuntime.privateDeviceDeliveryBaseURL(
-      Number(process.env.SWIFT_SIM_PORT || DEFAULT_PORT),
-    ),
     reportRetentionError: (message) => console.error(message),
     delivery: deviceDelivery,
     pathExists: existsSync,
@@ -343,7 +340,9 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     findRebuild: (options) => deviceBuildStore.findRebuild(options),
     latestReusableBuildForApp: (appID) => deviceBuildStore.latestReusableBuildForApp(appID),
     pathExists: existsSync,
-    createRebuild: (source, options) => deviceBuildStore.createRebuild(source, options),
+    createRebuild: (source, options) => deviceBuildStore.createRebuild(source, {
+      ...options, delivery: deviceBuildRuntime.defaultDeliveryMode(),
+    }),
     startBuild: (build) => deviceBuildRuntime.startBuild(build),
     deleteApp: (appID, options) => deviceBuildStore.deleteApp(appID, options),
     drainDeliveryReferences: () => deviceBuildRuntime.drainDeliveryReferences(),

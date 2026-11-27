@@ -309,7 +309,8 @@ async function deliverChangeCommand(args) {
       "replace-app-data": Boolean(values["replace-app-data"]),
     },
     runtimeCheck: deliveryRuntimeHealth, buildDevice: async input => {
-      if (values.install === "auto" && !input["remote-base-url"]) {
+      const { managedDeliveryEnabled } = await import("../src/managedDeliveryClient.js");
+      if (values.install === "auto" && !input.delivery && !input["remote-base-url"] && !managedDeliveryEnabled()) {
         const setup = runHelperJSON(["setup-status"]);
         if (setup?.suggestedRemoteBaseUrl) input = { ...input, "remote-base-url": setup.suggestedRemoteBaseUrl };
       }
@@ -397,10 +398,17 @@ async function setup(args) {
       "skip-plugin": { type: "boolean" },
       "skip-agents": { type: "boolean" },
       "skip-service": { type: "boolean" },
+      "delivery-enrollment-file": { type: "string" },
     },
   });
 
   const actions = [];
+  if (values["delivery-enrollment-file"]) {
+    const { importManagedDeliveryEnrollment } = await import("../src/managedDeliveryClient.js");
+    const created = importManagedDeliveryEnrollment(values["delivery-enrollment-file"]);
+    actions.push({ id: "managed-delivery", label: "Cloudflare install delivery", state: created ? "configured" : "unchanged",
+      detail: "The managed delivery connection starts when this Mac publishes its next install link." });
+  }
   if (!values["skip-service"]) {
     actions.push(await ensureHelperRunning());
   }

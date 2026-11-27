@@ -643,11 +643,12 @@ final class SessionStore: ObservableObject {
         guard let build = currentDeviceBuild else { return nil }
 
         if let status = deviceBuildStatus {
-            guard status.id == build.id, status.isReady, status.signing.deviceInstallable else { return nil }
+            guard status.id == build.id, status.isReady, status.signing.deviceInstallable,
+                  !status.isPreparingManagedLink else { return nil }
             if let expiry = status.expiryDate, expiry <= Date() {
                 return nil
             }
-            if let installURLString = status.links?.installURL,
+            if let installURLString = status.links?.installURL, !installURLString.isEmpty,
                let installURL = URL(string: installURLString) {
                 return installURL
             }
@@ -2218,6 +2219,7 @@ struct ManagedApp: Identifiable, Codable, Equatable {
 
 struct ManagedBuild: Identifiable, Codable, Equatable {
     var origin: String?
+    var deliveryMode: String? = nil
     let id: String
     let token: String
     let baseURLString: String
@@ -2251,6 +2253,10 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
         return expiresAt > Date()
     }
 
+    var isPreparingManagedLink: Bool {
+        state == "ready" && deliveryMode == "managed-tunnel" && expiresAt == nil
+    }
+
     var installationStatus: InstallationState {
         if SessionStore.isRunningAppBuild(bundleIdentifier: bundleIdentifier, version: version, build: buildNumber) { return .verified }
         return InstallationState(serverValue: installationState)
@@ -2265,6 +2271,7 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
     func libraryStatusText(installationStatus: InstallationState) -> String {
         if state == "failed" { return "Build failed" }
         if isPreparing { return state == "exporting" ? "Signing build" : "Building" }
+        if isPreparingManagedLink && !installationStatus.isInstalled { return "Preparing install link" }
         if origin == "xcode" && !installationStatus.isInstalled { return "Built in Xcode" }
         switch installationStatus {
         case .verified, .launchConfirmed: return "Installed"
@@ -2294,6 +2301,7 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
         state = status.state
         createdAt = Self.parse(status.createdAt) ?? Date()
         expiresAt = Self.parse(status.expiresAt)
+        deliveryMode = status.delivery?.mode
         installationState = status.installation?.state ?? "unknown"
         installRequestedAt = Self.parse(status.installation?.requestedAt)
         verifiedAt = Self.parse(status.installation?.verifiedAt)
@@ -2385,7 +2393,8 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
             configuration: configuration,
             launchConfirmedAt: launchConfirmedAt,
             lastSeenAt: lastSeenAt,
-            origin: origin
+            origin: origin,
+            deliveryMode: deliveryMode
         )
     }
 
@@ -2413,9 +2422,11 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
         configuration: String? = nil,
         launchConfirmedAt: Date? = nil,
         lastSeenAt: Date? = nil,
-        origin: String? = nil
+        origin: String? = nil,
+        deliveryMode: String? = nil
     ) {
         self.origin = origin
+        self.deliveryMode = deliveryMode
         self.id = id
         self.token = token
         self.baseURLString = baseURLString
@@ -2491,6 +2502,10 @@ struct DeviceBuildStatus: Decodable, Equatable {
 
     var isReady: Bool {
         state == "ready"
+    }
+
+    var isPreparingManagedLink: Bool {
+        isReady && delivery?.mode == "managed-tunnel" && expiryDate == nil
     }
 
     var expiryDate: Date? {

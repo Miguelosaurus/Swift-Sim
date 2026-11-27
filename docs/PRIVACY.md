@@ -2,7 +2,7 @@
 
 Effective November 8, 2026
 
-Swift Sim is a companion for controlling an iOS Simulator and installing development builds produced on a Mac owned by the user. SEA & SEA LLC does not operate a Swift Sim account, artifact-storage, analytics, or advertising service and does not collect personal data through the Swift Sim iPhone app.
+Swift Sim is a companion for controlling an iOS Simulator and installing development builds produced on a Mac owned by the user. Managed install delivery uses the enrollment broker described below. SEA & SEA LLC does not operate a Swift Sim user-account, artifact-storage, analytics, or advertising service and does not collect personal data through the Swift Sim iPhone app.
 
 ## Data the App Handles
 
@@ -30,7 +30,7 @@ Optional App Testing uses a separately installed testing app and a time-limited 
 
 Simulator sessions connect directly to the user's Mac through the user's private Tailscale network. Tailscale processes that traffic according to its own terms and privacy policy.
 
-For real-device installs, the Mac may start an account-free Cloudflare Quick Tunnel. The signed IPA, install manifest, build metadata, and network information pass through Cloudflare while the iPhone downloads the build. Swift Sim does not upload the IPA to storage operated by SEA & SEA LLC, and the temporary tunnel is stopped automatically. Cloudflare processes tunnel traffic according to its own terms and privacy policy.
+For real-device installs, the Mac uses a Cloudflare Tunnel. An account-free Quick Tunnel is available to unenrolled Macs. An explicitly enrolled Mac can use a named tunnel and stable hostname. The enrollment broker records an opaque installation identity, credential hashes, tunnel allocation, and recent use for allocation maintenance. The signed IPA, install manifest, build metadata, and network information pass through Cloudflare while the iPhone downloads the build. Swift Sim does not upload the IPA to storage operated by SEA & SEA LLC. Cloudflare processes tunnel traffic according to its own terms and privacy policy.
 
 The user's selected coding agent and bundled Swift Sim integration orchestrate builds and simulator sessions on the user's Mac. Supported hosts are Codex, Cursor, Claude Code, and OpenCode. Project source files remain on the Mac and Swift Sim does not upload them to SEA & SEA LLC. The selected coding agent may process code or requested Debug context under that provider's own policies. Signed device-build artifacts are delivered to the user's iPhone, but are not sent to SEA & SEA LLC.
 

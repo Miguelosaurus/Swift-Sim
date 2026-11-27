@@ -1,20 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runtimeHealthPayload, HELPER_RUNTIME_ROLE } from "../mac-helper/src/runtimeHealth.js";
-import { createSetupStatusService, privateDeviceServeURL } from "../mac-helper/src/commands/setupStatusService.js";
-
-test("private delivery requires a non-Funnel HTTPS root proxy to the helper", () => {
-  const dns = "mac.tail.ts.net";
-  const authority = `${dns}:443`;
-  const route = { TCP: { 443: { HTTPS: true } }, Web: {
-    [authority]: { Handlers: { "/": { Proxy: "http://127.0.0.1:47217" } } },
-  } };
-  assert.equal(privateDeviceServeURL(JSON.stringify(route), dns, 47217), `https://${dns}`);
-  assert.equal(privateDeviceServeURL(JSON.stringify(route), dns, 47218), "");
-  route.AllowFunnel = { [authority]: true };
-  assert.equal(privateDeviceServeURL(JSON.stringify(route), dns, 47217), "");
-  assert.equal(privateDeviceServeURL("invalid", dns, 47217), "");
-});
+import { createSetupStatusService } from "../mac-helper/src/commands/setupStatusService.js";
 
 function onlineStatus({ id = "node-1", dnsName = "mac.tail.ts.net." } = {}) {
   return JSON.stringify({

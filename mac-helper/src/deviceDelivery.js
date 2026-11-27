@@ -12,6 +12,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createServer } from "node:net";
+import { managedDeliveryEnrollmentPath, managedDeliveryEnabled, managedDeliveryError } from "./managedDeliveryClient.js";
+import { MANAGED_DELIVERY_PORT, MANAGED_DELIVERY_PROVIDER } from "./managedDeliveryProtocol.js";
 import {
   DEFAULT_DEVICE_BUILD_TTL_MINUTES,
   normalizeDeviceBuildTTLMinutes,
@@ -45,37 +47,61 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
   constructor(options = {}) {
     super(options);
     this.lifecycleLockPath = `${this.statePath}.lifecycle.lock`;
+    this.managedEnrollmentPath = options.managedEnrollmentPath || managedDeliveryEnrollmentPath();
+    this.managedPausePath = `${this.statePath}.managed-paused`;
     this.readinessTimeoutMs = positiveTimeout(
       options.readinessTimeoutMs,
       DEFAULT_READINESS_TIMEOUT_MS,
     );
   }
 
-  async ensure({ ttlMinutes = DEFAULT_DEVICE_BUILD_TTL_MINUTES, cancelPath = "", referenceID = "" } = {}) {
+  managedDeliveryEnabled() { return managedDeliveryEnabled(this.managedEnrollmentPath); }
+
+  managedRecoveryAllowed() { return !existsSync(this.managedPausePath); }
+
+  async canServeManagedLink(baseURL) {
+    const state = this.statuses().find((state) => state.provider === MANAGED_DELIVERY_PROVIDER
+      && state.publicBaseUrl === baseURL && deliveryIsReusable(state, 0));
+    return state ? managedRouteResponds(state) : false;
+  }
+
+  async ensure({ ttlMinutes = DEFAULT_DEVICE_BUILD_TTL_MINUTES, cancelPath = "", referenceID = "", managed = false, keepUntil = "", background = false } = {}) {
     ttlMinutes = normalizeDeviceBuildTTLMinutes(ttlMinutes);
     throwIfDeliveryCancelled(cancelPath);
-    const release = await acquireLifecycleLock(this.lifecycleLockPath);
+    const release = await acquireLifecycleLock(this.lifecycleLockPath).catch(error => {
+      throw managed ? managedDeliveryError() : error;
+    });
     try {
       throwIfDeliveryCancelled(cancelPath);
+      if (managed && !this.managedRecoveryAllowed()) {
+        if (background) throw managedDeliveryError();
+        rmSync(this.managedPausePath, { force: true });
+      }
       this.reapExpiredGenerations();
       const records = deliveryStateRecords(this.statePath);
+      const managedKeepUntil = () => keepUntil || new Date(Date.now() + ttlMinutes * 60_000 + 5_000).toISOString();
       const reusableRecord = records
-        .filter(({ state }) => deliveryIsReusable(state, ttlMinutes))
+        .filter(({ state }) => (state.provider === MANAGED_DELIVERY_PROVIDER) === managed
+          && deliveryIsReusable(state, managed ? 0 : ttlMinutes))
         .sort((a, b) => Date.parse(a.state.expiresAt || "") - Date.parse(b.state.expiresAt || ""))[0];
       if (reusableRecord) {
+        if (managed && !await managedRouteResponds(reusableRecord.state)) throw managedDeliveryError({ retryAfter: 5 });
         const referenced = addDeliveryGenerationReference(
           reusableRecord.path,
           reusableRecord.state.generation,
           referenceID,
+          managed ? { expiresAt: managedKeepUntil() } : undefined,
         );
         return { ...referenced, reused: true };
       }
+      if (managed && records.some(({ state }) => state.provider === MANAGED_DELIVERY_PROVIDER
+        && recordedDeliveryProcessesAlive(state))) throw managedDeliveryError({ retryAfter: 5 });
 
       const generation = randomUUID();
       const generationStatePath = deliveryGenerationStatePath(this.statePath, generation);
       const generationLogPath = deliveryGenerationLogPath(this.logPath, generation);
       const hasLiveGeneration = records.some(({ state }) => recordedDeliveryProcessesAlive(state));
-      const gatewayPort = this.gatewayPort && !hasLiveGeneration
+      const gatewayPort = managed ? MANAGED_DELIVERY_PORT : this.gatewayPort && !hasLiveGeneration
         ? this.gatewayPort
         : await availableLoopbackPort();
       const child = spawn(process.execPath, [
@@ -86,6 +112,7 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
         "--helper-path", this.helperPath,
         "--gateway-port", String(gatewayPort),
         "--ttl-minutes", String(ttlMinutes),
+        ...(managed ? ["--managed-enrollment", this.managedEnrollmentPath] : []),
       ], {
         detached: true,
         stdio: "ignore",
@@ -99,7 +126,7 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
       child.once("exit", () => { childExited = true; });
 
       try {
-        const deadline = Date.now() + this.readinessTimeoutMs;
+        const deadline = Date.now() + (managed ? Math.max(65_000, this.readinessTimeoutMs) : this.readinessTimeoutMs);
         while (Date.now() < deadline) {
           await sleep(Math.min(250, this.readinessTimeoutMs));
           if (launchError) {
@@ -118,6 +145,7 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
             continue;
           }
           if (state.status === "failed" || state.status === "failed-shutdown") {
+            if (managed) throw managedDeliveryError({ retryAfter: state.retryAfter });
             throw new DeviceDeliveryError(state.error || `Temporary delivery tunnel failed. Log: ${generationLogPath}`);
           }
           if (childExited) {
@@ -130,6 +158,7 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
               generationStatePath,
               generation,
               referenceID,
+              managed ? { expiresAt: managedKeepUntil() } : undefined,
             );
             ready = true;
             return { ...referenced, reused: false };
@@ -147,6 +176,9 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
           });
         }
       }
+    } catch (error) {
+      if (managed && !error?.code) throw managedDeliveryError();
+      throw error;
     } finally {
       release();
     }
@@ -212,6 +244,8 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
   stop() {
     const release = acquireLifecycleLockSync(this.lifecycleLockPath);
     try {
+      if (this.managedDeliveryEnabled())
+        writeStateFile(this.managedPausePath, { stoppedAt: new Date().toISOString() });
       const records = deliveryStateRecords(this.statePath);
       let signalled = false;
       const survivors = [];
@@ -329,8 +363,19 @@ function newestFirst(a, b) {
 function deliveryIsReusable(state, ttlMinutes) {
   if (state.status !== "ready" || !state.publicBaseUrl) return false;
   if (!deliveryProcessesAreOwned(state)) return false;
-  const requiredLifetime = normalizeDeviceBuildTTLMinutes(ttlMinutes) * 60_000 - 30_000;
+  const requiredLifetime = ttlMinutes === 0 ? 5_000 : normalizeDeviceBuildTTLMinutes(ttlMinutes) * 60_000 - 30_000;
   return Date.parse(state.expiresAt || "") > Date.now() + requiredLifetime;
+}
+
+async function managedRouteResponds(state) {
+  if (!state.gatewayInstance) return false;
+  try {
+    const response = await fetch(`${state.publicBaseUrl}/health`, {
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(1200),
+    });
+    await response.body?.cancel();
+    return response.ok && response.headers.get("x-swift-sim-gateway-instance") === state.gatewayInstance;
+  } catch { return false; }
 }
 
 function deliveryProcessesAreOwned(state) {

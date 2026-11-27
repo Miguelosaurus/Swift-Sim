@@ -864,6 +864,7 @@ private struct ManagedAppDetailView: View {
 
     private func latestBuildDetail(_ build: ManagedBuild) -> String {
         let installationStatus = app.installationStatus(for: build)
+        if build.isPreparingManagedLink && !installationStatus.isInstalled { return "Preparing install link" }
         if build.origin == "xcode" && !installationStatus.isInstalled { return "Built in Xcode • no exported copy" }
         if build.isPreparing { return "Building app" }
         if build.state == "failed" { return "Build failed. View details." }
@@ -1347,7 +1348,7 @@ private struct DeviceBuildView: View {
     }
 
     private var isInstallLinkExpired: Bool {
-        guard status?.isReady == true else { return false }
+        guard status?.isReady == true, status?.isPreparingManagedLink != true else { return false }
         guard let expiry = status?.expiryDate else { return currentManagedBuild?.isLinkActive == false }
         return expiry <= Date()
     }
@@ -1355,7 +1356,7 @@ private struct DeviceBuildView: View {
     private var installButtonTitle: String {
         if installationStatus.isInstalled { return "Build installed" }
         if sessionStore.isStartingInstallation { return "Opening installer…" }
-        guard canInstall else { return status == nil || isPreparingBuild ? "Preparing install…" : "Install unavailable" }
+        guard canInstall else { return status == nil || isPreparingBuild || status?.isPreparingManagedLink == true ? "Preparing install…" : "Install unavailable" }
         let buildCount = sessionStore.managedApps.first(where: { $0.id == currentManagedBuild?.appID })?.builds.count ?? 1
         return buildCount > 1 ? "Install update" : "Install on iPhone"
     }
@@ -1426,6 +1427,7 @@ private struct DeviceBuildView: View {
 
     private var installStatusTitle: String {
         if status?.origin == "xcode" && !installationStatus.isInstalled { return "Built in Xcode" }
+        if status?.isPreparingManagedLink == true && !installationStatus.isInstalled { return "Preparing install link" }
         switch installationStatus {
         case .launchConfirmed: return "Installed & launched"
         case .verified: return "Installed"
@@ -1449,6 +1451,9 @@ private struct DeviceBuildView: View {
     }
 
     private var installStatusDetail: String {
+        if status?.isPreparingManagedLink == true && !installationStatus.isInstalled {
+            return "The build is saved. Swift Sim will retry its install connection."
+        }
         if status?.origin == "xcode" && !installationStatus.isInstalled {
             return "Built in Xcode. Create a new build to save an installable copy."
         }

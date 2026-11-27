@@ -16,6 +16,7 @@ export const DELIVERY_OUTCOMES = [
   "hot-reloaded",
   "queued",
   "install-link-ready",
+  "install-link-pending",
   "no-change",
   "needs-user-action",
   "failed",
@@ -81,6 +82,11 @@ export interface InstallDelivery {
   preserveData: boolean;
 }
 
+export interface PendingInstallLink {
+  kind: "install-pending";
+  buildId: string;
+}
+
 export interface DeliveryTiming {
   totalMs: number;
   classificationMs?: number;
@@ -109,6 +115,7 @@ export type DeliveryEnvelope = DeliveryEnvelopeCommon &
     | { outcome: "hot-reloaded"; delivery: LiveDelivery }
     | { outcome: "queued"; delivery: PendingDelivery }
     | { outcome: "install-link-ready"; delivery: InstallDelivery }
+    | { outcome: "install-link-pending"; delivery: PendingInstallLink }
     | { outcome: "no-change"; delivery?: never }
     | { outcome: "needs-user-action"; error: DeliveryNotice; delivery?: never }
     | { outcome: "failed"; delivery?: never }
@@ -129,6 +136,7 @@ export type DeliveryEnvelopeInput = DeliveryEnvelopeInputCommon &
     | { outcome: "hot-reloaded"; delivery: LiveDelivery }
     | { outcome: "queued"; delivery: PendingDelivery }
     | { outcome: "install-link-ready"; delivery: InstallDelivery }
+    | { outcome: "install-link-pending"; delivery: PendingInstallLink }
     | { outcome: "no-change"; delivery?: never }
     | { outcome: "needs-user-action"; error: DeliveryNotice; delivery?: never }
     | { outcome: "failed"; delivery?: never }
@@ -189,6 +197,12 @@ function isTypedDeliveryEnvelope(value: unknown): value is DeliveryEnvelope {
       );
     case "install-link-ready":
       return isInstallDelivery(value.delivery);
+    case "install-link-pending":
+      return (
+        isRecord(value.delivery) &&
+        value.delivery.kind === "install-pending" &&
+        isNonEmptyString(value.delivery.buildId)
+      );
     case "no-change":
       return !hasOwn(value, "delivery");
     case "needs-user-action":

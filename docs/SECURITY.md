@@ -11,7 +11,8 @@ The intended boundary is:
 3. Pairing routes require either the durable pairing token or a short-lived, one-time invitation.
 4. Session routes require a separate opaque session token.
 5. Device delivery starts a separate localhost gateway with a strict token-scoped route allowlist.
-6. Cloudflare Quick Tunnel exposes only that temporary gateway.
+6. Cloudflare exposes only the install gateway. Enrolled Macs reuse a named
+   tunnel, and unenrolled Macs use a Quick Tunnel.
 7. Every build route except health requires a separate opaque build token and expires.
 8. The Companion receives build/activity metadata, Simulator media and controls,
    and signed installation handoffs. The optional live SDK receives signed
@@ -41,7 +42,7 @@ Default device-build exposure:
 127.0.0.1:<ephemeral> -> random-name.trycloudflare.com
 ```
 
-The gateway accepts health plus token-protected single-build status, logs, page, manifest, and IPA routes. Two narrow token-protected `POST` actions record an install request or ask Apple developer tooling to verify that build. It rejects app-library mutation, pairing, session control, build creation, and build listing routes. The manager stops the gateway and tunnel after the build TTL. [Cloudflare documents Quick Tunnels](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/) as temporary development/testing infrastructure and provides no uptime guarantee; a failed link should be regenerated rather than treated as durable hosting.
+The gateway accepts health plus token-protected single-build status, logs, page, manifest, and IPA routes. Two narrow token-protected `POST` actions record an install request or ask Apple developer tooling to verify that build. It rejects app-library mutation, pairing, session control, build creation, and build listing routes. The manager stops the gateway and connector when there are no active links. [Managed delivery](MANAGED_DELIVERY.md) reuses the same hostname with independent build capability expiries. [Cloudflare documents Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) as temporary development and testing infrastructure.
 
 The public companion build uses App Transport Security defaults. Simulator sessions connect through private Tailscale HTTPS; device installs use temporary public HTTPS. Plain HTTP remote URLs are intentionally unsupported in public builds.
 

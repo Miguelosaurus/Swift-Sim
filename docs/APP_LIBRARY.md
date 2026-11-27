@@ -30,8 +30,9 @@ version and build currently installed on that iPhone, including installs made
 outside Swift Sim. This reports the installed version metadata and leaves
 saved build history and exact-binary launch confirmation intact.
 
-New builds use the paired Mac's existing private Tailscale Serve route when
-available. Without that route, the default is a temporary install link.
+New builds on enrolled Macs use [managed Cloudflare install delivery](MANAGED_DELIVERY.md).
+Swift Sim retries preparing an unavailable install connection from the saved
+build. Unenrolled Macs use a temporary Cloudflare Quick Tunnel.
 
 ## Build cache retention
 

@@ -39,7 +39,6 @@ export function isDeviceBuildRecordRuntime(value) {
     !isNonNegativeInteger(value.revision) ||
     !hasString(value, "remoteBaseUrl") ||
     !isDelivery(value.delivery) ||
-    !optionalBoolean(value, "preferPrivateDelivery") ||
     !hasString(value, "project") ||
     !hasString(value, "workspace") ||
     !hasString(value, "scheme") ||
@@ -80,12 +79,18 @@ export const isDeviceBuildRecord = isDeviceBuildRecordRuntime;
 function isDelivery(value) {
   return (
     isRecord(value) &&
-    (value.mode === "custom" || value.mode === "quick-tunnel") &&
-    (value.provider === "user-configured" || value.provider === "cloudflare-quick-tunnel") &&
+    isDeliveryMode(value.mode) &&
+    (value.provider === "user-configured" || value.provider === "cloudflare-quick-tunnel" ||
+      value.provider === "cloudflare-managed-tunnel") &&
     hasString(value, "expiresAt") &&
     optionalString(value, "generation") &&
     optionalString(value, "referenceID")
   );
+}
+
+/** @param {unknown} value */
+function isDeliveryMode(value) {
+  return value === "custom" || value === "quick-tunnel" || value === "managed-tunnel";
 }
 
 /** @param {unknown} value */
@@ -198,7 +203,7 @@ function isPendingRenewalTarget(value) {
     isRecord(value) &&
     isTTL(value.ttlMinutes) &&
     hasString(value, "remoteBaseUrl") &&
-    (value.deliveryMode === "custom" || value.deliveryMode === "quick-tunnel")
+    isDeliveryMode(value.deliveryMode)
   );
 }
 

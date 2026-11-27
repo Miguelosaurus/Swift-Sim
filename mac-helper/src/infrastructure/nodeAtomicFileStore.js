@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -39,6 +41,25 @@ export class NodeAtomicFileStore {
   /** @param {string} path */
   readJSONSync(path) {
     return JSON.parse(this.readTextSync(path));
+  }
+
+  /** @param {string} path */
+  readPrivateJSONSync(path) {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const file = fstatSync(fd);
+      if (
+        !file.isFile() ||
+        file.nlink !== 1 ||
+        file.uid !== process.getuid?.() ||
+        file.mode & 0o077 ||
+        file.size > 16_384
+      )
+        throw new Error("Credential files must be private.");
+      return JSON.parse(readFileSync(fd, "utf8"));
+    } finally {
+      closeSync(fd);
+    }
   }
 
   /**

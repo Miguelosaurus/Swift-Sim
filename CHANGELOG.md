@@ -7,8 +7,9 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 - Refresh the paired iPhone app library while Swift Sim is open so ready builds
   appear without opening a link. Show the installed bundle version and build
   observed on the Mac's connected iPhone, including installs from Xcode.
-- Prefer an existing private Tailscale Serve route for new builds and report
-  Cloudflare rate limiting when a temporary install link cannot start.
+- Reuse a named Cloudflare Tunnel on enrolled Macs, keep each build's link
+  expiry independent, and retry delivery from the saved signed build. Report
+  Cloudflare rate limiting when a temporary Quick Tunnel cannot start.
 
 ## 0.6.12 - 2026-11-25
 

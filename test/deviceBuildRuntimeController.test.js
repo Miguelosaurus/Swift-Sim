@@ -5,6 +5,7 @@ import { createDeviceBuildRuntimeController } from "../mac-helper/src/deviceBuil
 import { announceReadyBuild } from "../mac-helper/src/cliRuntimeBoundary.js";
 import { NOTIFICATION_UNAVAILABLE } from "../mac-helper/src/deviceBuildRuntimeController.js";
 import { publicDeviceBuild } from "../mac-helper/src/deviceBuilder.js";
+import { managedDeliveryError } from "../mac-helper/src/managedDeliveryClient.js";
 
 const FIXED_NOW = "2026-08-10T22:00:00.000Z";
 
@@ -106,7 +107,7 @@ test("createBuild preserves validation, defaults, and build-setting projection",
   );
   await assert.rejects(
     runtime.createBuild({ scheme: "App", delivery: "invalid" }),
-    /must be custom or quick-tunnel/,
+    /must be custom, quick-tunnel, or managed-tunnel/,
   );
   const created = await runtime.createBuild({
     project: "App.xcodeproj",
@@ -116,7 +117,7 @@ test("createBuild preserves validation, defaults, and build-setting projection",
     "replace-app-data": true,
   });
   assert.equal(created.scheme, "App");
-  assert.equal(created.preferPrivateDelivery, true);
+  assert.equal(created.delivery, "quick-tunnel");
   assert.deepEqual(created.buildSettings, ["A=1", "B=2"]);
   assert.equal(created.allowProvisioningUpdates, true);
   assert.equal(created.preserveData, false);
@@ -142,20 +143,58 @@ test("prepareDelivery preserves custom and quick-tunnel projections with clock-o
   assert.ok(saved.some((entry) => entry.id === "quick" && entry.state === "ready"));
 });
 
-test("automatic ready builds use the private route, with an explicit public override and a fallback", async () => {
-  let baseURL = "https://mac.tail.ts.net";
-  const { deps } = harness({ privateDeliveryBaseURL: async () => baseURL });
+test("an enrolled Mac uses the named route by default and honors an explicit Quick Tunnel", async () => {
+  const { deps, delivery } = harness();
+  const options = [];
+  delivery.managedDeliveryEnabled = () => true;
+  const ensure = delivery.ensure;
+  delivery.ensure = async (input) => {
+    options.push(input);
+    const result = await ensure();
+    return input.managed ? { ...result, publicBaseUrl: "https://install-one.example.test" } : result;
+  };
   const runtime = createDeviceBuildRuntimeController(deps);
-  const automatic = { ...build("automatic"), preferPrivateDelivery: true };
+  assert.equal((await runtime.createBuild({ scheme: "App" })).delivery, "managed-tunnel");
+  assert.equal((await runtime.createBuild({ scheme: "App", delivery: "quick-tunnel" })).delivery, "quick-tunnel");
+  const automatic = { ...build("automatic"), delivery: { mode: "managed-tunnel" } };
   const ready = await runtime.prepareDelivery(automatic);
   assert.equal(ready.state, "ready");
-  assert.equal(ready.remoteBaseUrl, baseURL);
-  assert.equal(ready.delivery.mode, "custom");
-  assert.equal(ready.delivery.generation, undefined);
+  assert.equal(ready.remoteBaseUrl, "https://install-one.example.test");
+  assert.equal(ready.delivery.mode, "managed-tunnel");
+  assert.equal(ready.delivery.provider, "cloudflare-managed-tunnel");
   assert.equal((await runtime.prepareDelivery(build("explicit"))).delivery.mode, "quick-tunnel");
-  baseURL = "";
-  const fallback = { ...build("fallback"), preferPrivateDelivery: true };
-  assert.equal((await runtime.prepareDelivery(fallback)).delivery.mode, "quick-tunnel");
+  assert.equal(options[0].managed, true);
+  assert.equal(options[1].managed, undefined);
+});
+
+test("managed delivery recovers a saved IPA after throttling without rebuilding", async () => {
+  let now = Date.parse(FIXED_NOW);
+  let attempts = 0;
+  let compilations = 0;
+  const { deps, delivery, builds } = harness({
+    pathExists: (path) => path === "/fixture/App.ipa",
+    runBuild: async () => { compilations++; },
+  });
+  deps.clock.now = () => new Date(now);
+  delivery.managedDeliveryEnabled = () => true;
+  const ensure = delivery.ensure;
+  delivery.ensure = async () => {
+    if (++attempts === 1) throw managedDeliveryError({ retryAfter: 90 });
+    return { ...(await ensure()), publicBaseUrl: "https://install-one.example.test",
+      expiresAt: "2026-08-11T01:00:00.000Z" };
+  };
+  const pending = { ...build("pending"), delivery: { mode: "managed-tunnel" }, artifacts: { ipaPath: "/fixture/App.ipa" } };
+  builds.push(pending);
+  const runtime = createDeviceBuildRuntimeController(deps);
+  await runtime.runCliBuild(pending);
+  assert.equal(pending.state, "ready");
+  assert.equal(pending.remoteBaseUrl, undefined);
+  await runtime.scheduleDeliveryCleanup();
+  assert.equal(attempts, 1);
+  now += 90_001;
+  await runtime.scheduleDeliveryCleanup();
+  assert.equal(pending.remoteBaseUrl, "https://install-one.example.test");
+  assert.equal(compilations, 1);
 });
 
 test("prepareDelivery releases a started generation when cancellation wins after ensure", async () => {

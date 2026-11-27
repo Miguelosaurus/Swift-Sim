@@ -4,6 +4,7 @@ export const DELIVERY_OUTCOMES = Object.freeze([
   "hot-reloaded",
   "queued",
   "install-link-ready",
+  "install-link-pending",
   "installed",
   "install-queued",
   "install-prompt-requested",
@@ -90,6 +91,11 @@ export function validateDeliveryEnvelope(value) {
     if (value.delivery?.expiresAt !== undefined && typeof value.delivery.expiresAt !== "string") {
       errors.push("install delivery expiresAt must be a string.");
     }
+  }
+  if (value.outcome === "install-link-pending" &&
+    (value.delivery?.kind !== "install-pending" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.delivery?.buildId || ""))) {
+    errors.push("install-link-pending requires a saved build identity.");
   }
   if (["installed", "install-queued", "install-prompt-requested", "install-unconfirmed"].includes(value.outcome)) {
     const allowed = { installed: ["installed", "installed-version-observed", "already-matching-version"],

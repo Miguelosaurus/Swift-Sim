@@ -5,6 +5,22 @@ import UIKit
 @testable import SwiftSimCompanion
 
 final class InstallationStateTests: XCTestCase {
+    @MainActor
+    func testSavedManagedBuildHasNoInstallActionWhileItsLinkIsPending() throws {
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        payload["delivery"] = ["mode": "managed-tunnel", "provider": "cloudflare-managed-tunnel", "expiresAt": ""]
+        payload["expiresAt"] = ""
+        payload["links"] = ["customScheme": "swift-sim://device-build/build-1?token=fixture", "universalLink": "", "installURL": ""]
+        let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: JSONSerialization.data(withJSONObject: payload))
+        let session = DeviceBuildSession(id: status.id, token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        let store = SessionStore()
+        store.currentDeviceBuild = session
+        store.deviceBuildStatus = status
+        XCTAssertTrue(status.isPreparingManagedLink)
+        XCTAssertEqual(ManagedBuild(session: session, status: status).libraryStatusText, "Preparing install link")
+        XCTAssertNil(store.currentBuildInstallURL())
+    }
+
     func testFreshInventoryDisplaysActualVersionAndOverridesStaleReceipts() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let observedAt = ISO8601DateFormatter().string(from: now)

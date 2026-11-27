@@ -53,6 +53,8 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
     if (req.method === "GET" && url.pathname === "/health") {
+      if (process.env.SWIFT_SIM_GATEWAY_INSTANCE)
+        res.setHeader("x-swift-sim-gateway-instance", process.env.SWIFT_SIM_GATEWAY_INSTANCE);
       return json(res, 200, { ok: true, helper: "swift-sim-device-gateway" });
     }
 

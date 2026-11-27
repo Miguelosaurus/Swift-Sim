@@ -193,7 +193,7 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
     );
   }
 
-  createRebuild(source, { appID, idempotencyKey }) {
+  createRebuild(source, { appID, idempotencyKey, delivery = "quick-tunnel" }) {
     const build = this.create({
       project: source.project,
       workspace: source.workspace,
@@ -201,8 +201,7 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
       configuration: source.configuration,
       exportMethod: source.exportMethod,
       preserveData: true,
-      delivery: "quick-tunnel",
-      preferPrivateDelivery: true,
+      delivery,
       ttlMinutes: source.installTTLMinutes || source.ttlMinutes,
     });
     build.buildSettings = Array.isArray(source.buildSettings) ? [...source.buildSettings] : [];
@@ -249,7 +248,7 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
           target: {
             ttlMinutes: requestedTTLMinutes,
             remoteBaseUrl: custom ? build.remoteBaseUrl : "",
-            deliveryMode: custom ? "custom" : "quick-tunnel",
+            deliveryMode: custom ? "custom" : build.delivery?.mode === "managed-tunnel" ? "managed-tunnel" : "quick-tunnel",
           },
         };
         touchBuild(build);
@@ -521,7 +520,7 @@ function renewalCandidate(build, pending) {
   candidate.delivery = {
     mode: pending.target.deliveryMode,
     provider:
-      pending.target.deliveryMode === "custom" ? "user-configured" : "cloudflare-quick-tunnel",
+      build.delivery?.provider || (pending.target.deliveryMode === "custom" ? "user-configured" : "cloudflare-quick-tunnel"),
     expiresAt: "",
   };
   candidate.pendingRenewal = structuredClone(pending);
@@ -541,7 +540,7 @@ function renewalCandidateIsReady(build, target) {
   }
   const deliveryExpiry = Date.parse(build.delivery?.expiresAt || "");
   return (
-    build.delivery?.mode === "quick-tunnel" &&
+    build.delivery?.mode === target.deliveryMode &&
     Boolean(build.remoteBaseUrl) &&
     Number.isFinite(deliveryExpiry) &&
     deliveryExpiry >= capabilityExpiry

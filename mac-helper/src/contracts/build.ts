@@ -73,9 +73,10 @@ export interface DeviceBuildInstallation {
   devices: readonly InstallationDevice[];
 }
 
+export type DeviceBuildDeliveryMode = "custom" | "quick-tunnel" | "managed-tunnel";
 export interface DeviceBuildDelivery {
-  mode: "custom" | "quick-tunnel";
-  provider: "user-configured" | "cloudflare-quick-tunnel";
+  mode: DeviceBuildDeliveryMode;
+  provider: "user-configured" | "cloudflare-quick-tunnel" | "cloudflare-managed-tunnel";
   expiresAt: string;
   generation?: string;
   referenceID?: string;
@@ -109,7 +110,7 @@ interface PendingRenewalPrevious {
 interface PendingRenewalTarget {
   ttlMinutes: number;
   remoteBaseUrl: string;
-  deliveryMode: "custom" | "quick-tunnel";
+  deliveryMode: DeviceBuildDeliveryMode;
 }
 
 export interface DeviceBuildPendingRenewal {
@@ -157,7 +158,6 @@ export interface DeviceBuildRecord {
   revision: number;
   remoteBaseUrl: string;
   delivery: DeviceBuildDelivery;
-  preferPrivateDelivery?: boolean;
   project: string;
   workspace: string;
   scheme: string;
@@ -250,12 +250,18 @@ export interface PublicAppProjection {
   builds: readonly PublicDeviceBuildProjection[];
 }
 
+function isDeviceBuildDeliveryMode(value: unknown): value is DeviceBuildDeliveryMode {
+  return value === "custom" || value === "quick-tunnel" || value === "managed-tunnel";
+}
+
 const isDeviceBuildDelivery: Validator<DeviceBuildDelivery> = (
   value,
 ): value is DeviceBuildDelivery =>
   isRecord(value) &&
-  (value.mode === "custom" || value.mode === "quick-tunnel") &&
-  (value.provider === "user-configured" || value.provider === "cloudflare-quick-tunnel") &&
+  isDeviceBuildDeliveryMode(value.mode) &&
+  (value.provider === "user-configured" ||
+    value.provider === "cloudflare-quick-tunnel" ||
+    value.provider === "cloudflare-managed-tunnel") &&
   hasStringValue(value, "expiresAt") &&
   hasOptionalString(value, "generation") &&
   hasOptionalString(value, "referenceID");
@@ -345,7 +351,7 @@ const isPendingRenewalTarget = (value: unknown): value is PendingRenewalTarget =
   value.ttlMinutes >= 5 &&
   value.ttlMinutes <= 120 &&
   hasStringValue(value, "remoteBaseUrl") &&
-  (value.deliveryMode === "custom" || value.deliveryMode === "quick-tunnel");
+  isDeviceBuildDeliveryMode(value.deliveryMode);
 
 const isPendingRenewal: Validator<DeviceBuildPendingRenewal> = (
   value,
@@ -393,7 +399,6 @@ export const isDeviceBuildRecord: Validator<DeviceBuildRecord> = (
     value.revision < 0 ||
     !hasStringValue(value, "remoteBaseUrl") ||
     !isDeviceBuildDelivery(value.delivery) ||
-    !hasOptionalBoolean(value, "preferPrivateDelivery") ||
     !hasStringValue(value, "project") ||
     !hasStringValue(value, "workspace") ||
     !hasStringValue(value, "scheme") ||

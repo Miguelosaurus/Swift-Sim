@@ -44,7 +44,7 @@ function completeBuild(store, name, bundleIdentifier, teamID, version, buildNumb
   return build;
 }
 
-test("SQLite accepts the private route preference and the finalized custom delivery", (t) => {
+test("SQLite preserves named Cloudflare delivery and renews its capability", (t) => {
   const root = mkdtempSync(join(tmpdir(), "swift-sim-private-delivery-test-"));
   const database = new SwiftSimSqliteDatabase({
     path: join(root, "state.sqlite"),
@@ -55,15 +55,24 @@ test("SQLite accepts the private route preference and the finalized custom deliv
     rmSync(root, { recursive: true, force: true });
   });
   const store = createSqliteDeviceBuildStore({ database, legacyPath: join(root, "builds.json"), maintenance: false });
-  const build = store.create({ scheme: "Example", preferPrivateDelivery: true });
-  assert.equal(store.get(build.id).preferPrivateDelivery, true);
-  assert.equal(store.get(build.id).delivery.mode, "quick-tunnel");
+  const build = store.create({ scheme: "Example", delivery: "managed-tunnel" });
+  assert.equal(store.get(build.id).delivery.provider, "cloudflare-managed-tunnel");
   build.state = "ready";
-  build.remoteBaseUrl = "https://mac.tail.ts.net";
-  build.expiresAt = "2026-11-26T23:00:00.000Z";
-  build.delivery = { mode: "custom", provider: "user-configured", expiresAt: build.expiresAt };
+  build.remoteBaseUrl = "https://install-one.example.test";
+  build.expiresAt = new Date(Date.now() + 60_000).toISOString();
+  build.delivery.expiresAt = build.expiresAt;
   store.save(build);
   assert.equal(store.get(build.id).remoteBaseUrl, build.remoteBaseUrl);
+  const renewal = store.renewInstallLink(build.id);
+  assert.equal(renewal.delivery.mode, "managed-tunnel");
+  assert.equal(renewal.delivery.provider, "cloudflare-managed-tunnel");
+  assert.equal(renewal.remoteBaseUrl, "");
+  renewal.remoteBaseUrl = build.remoteBaseUrl;
+  renewal.expiresAt = new Date(Date.now() + 120_000).toISOString();
+  renewal.delivery.expiresAt = renewal.expiresAt;
+  store.save(renewal);
+  assert.notEqual(store.get(build.id).token, build.token);
+  assert.equal(store.get(build.id).capabilities[0].token, build.token);
 });
 
 test("device builds group under one stable app identity", () => withStore((store) => {
