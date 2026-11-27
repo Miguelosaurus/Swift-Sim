@@ -6,6 +6,23 @@ test("device app service validates its complete dependency surface", () => {
   assert.throws(() => createDeviceAppApplicationService({}), /requires pairingTokenMatches/);
 });
 
+test("paired library uses read-only inventory and stops if authorization changes during the probe", async () => {
+  let authorized = true;
+  let appReads = 0;
+  const service = createDeviceAppApplicationService(dependencies({
+    pairingTokenMatches: () => authorized,
+    listApps: () => { appReads++; return [{ id: "app-1" }]; },
+    observeInstalledApps: async () => ({ observedAt: "now" }),
+    projectApp: (app, inventory) => ({ ...app, inventory }),
+  }));
+  const request = { operation: "list-apps", request: {}, url: url() };
+  assert.deepEqual((await service.execute(request)).body, { apps: [{ id: "app-1", inventory: { observedAt: "now" } }] });
+  const pending = service.execute(request);
+  authorized = false;
+  assert.deepEqual(await pending, { kind: "unauthorized" });
+  assert.equal(appReads, 1);
+});
+
 for (const operation of [
   "list-builds",
   "list-apps",

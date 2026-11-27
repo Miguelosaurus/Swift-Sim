@@ -11,6 +11,7 @@ import {
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { parseQuickTunnelUrl } from "../src/deviceDelivery.js";
+import { quickTunnelFailure } from "../src/deviceDeliveryCore.js";
 import { normalizeDeviceBuildTTLMinutes } from "../src/deviceBuildDefaults.js";
 import { publishDeliveryGenerationState } from "../src/deviceDeliveryState.js";
 
@@ -48,12 +49,13 @@ let tunnelIdentity = null;
 let finished = false;
 let readyPublished = false;
 let expiryTimer;
+let combinedOutput = "";
 
 mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
 mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
 writeState({ status: "starting", provider: "cloudflare-quick-tunnel", publicBaseUrl: "" });
 startupTimeout = setTimeout(
-  () => fail("Temporary delivery tunnel did not become ready."),
+  () => fail(quickTunnelFailure(combinedOutput, "Temporary delivery tunnel did not become ready.")),
   45_000
 );
 
@@ -79,7 +81,6 @@ try {
   });
   tunnelIdentity = processIdentity(tunnel.pid, tunnelSpec.identityFragments);
   writeState({ status: "starting", provider: "cloudflare-quick-tunnel", publicBaseUrl: "" });
-  let combinedOutput = "";
   let publicBaseUrl = "";
   let connected = false;
   const capture = (source, chunk) => {
@@ -102,8 +103,12 @@ try {
   tunnel.stderr.on("data", (chunk) => capture("tunnel", chunk));
   tunnel.stdin.write("y\n");
 
-  tunnel.on("exit", (code, signal) => {
-    if (!finished) void fail(`Tunnel exited before expiry (${signal || code || "unknown"}).`);
+  // The final provider error can still be buffered when the process exits.
+  tunnel.on("close", (code, signal) => {
+    if (!finished) void fail(quickTunnelFailure(
+      combinedOutput,
+      `Tunnel exited before expiry (${signal ?? code ?? "unknown"}).`,
+    ));
   });
   gateway.on("exit", (code, signal) => {
     if (!finished) void fail(`Device delivery gateway exited (${signal || code || "unknown"}).`);

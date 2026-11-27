@@ -157,6 +157,7 @@ export interface DeviceBuildRecord {
   revision: number;
   remoteBaseUrl: string;
   delivery: DeviceBuildDelivery;
+  preferPrivateDelivery?: boolean;
   project: string;
   workspace: string;
   scheme: string;
@@ -392,6 +393,7 @@ export const isDeviceBuildRecord: Validator<DeviceBuildRecord> = (
     value.revision < 0 ||
     !hasStringValue(value, "remoteBaseUrl") ||
     !isDeviceBuildDelivery(value.delivery) ||
+    !hasOptionalBoolean(value, "preferPrivateDelivery") ||
     !hasStringValue(value, "project") ||
     !hasStringValue(value, "workspace") ||
     !hasStringValue(value, "scheme") ||

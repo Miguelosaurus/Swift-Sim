@@ -112,7 +112,7 @@ device proof.
 ## Manual Device Build Test
 
 1. Configure automatic development signing for a disposable iOS app.
-2. Run `swift-sim build-device --project <path> --scheme <scheme> --allow-provisioning-updates` without a remote URL.
+2. Run `swift-sim build-device --project <path> --scheme <scheme> --allow-provisioning-updates --delivery quick-tunnel` to exercise public delivery even if this Mac has a private Serve route.
 3. Confirm `state` is `ready`, `delivery.mode` is `quick-tunnel`, and the link uses `https://*.trycloudflare.com`.
 4. Open the link on an iPhone with Tailscale disconnected and install the app.
 5. Save recognizable app data, increment the build number without changing bundle ID/team/entitlements, then install the update.

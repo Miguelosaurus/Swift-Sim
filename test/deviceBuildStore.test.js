@@ -16,6 +16,9 @@ import {
   MAX_DEVICE_BUILD_LOG_LINES,
   deviceAppIdentity,
 } from "../mac-helper/src/deviceBuildStore.js";
+import { DEVICE_BUILD_SQLITE_MIGRATIONS } from "../mac-helper/src/persistence/deviceBuildSqliteSchema.js";
+import { createSqliteDeviceBuildStore } from "../mac-helper/src/persistence/phase4DeviceBuildStore.js";
+import { SwiftSimSqliteDatabase } from "../mac-helper/src/persistence/swiftSimSqliteDatabase.js";
 
 function withStore(run) {
   const directory = mkdtempSync(join(tmpdir(), "swift-sim-store-test-"));
@@ -40,6 +43,28 @@ function completeBuild(store, name, bundleIdentifier, teamID, version, buildNumb
   store.save(build);
   return build;
 }
+
+test("SQLite accepts the private route preference and the finalized custom delivery", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "swift-sim-private-delivery-test-"));
+  const database = new SwiftSimSqliteDatabase({
+    path: join(root, "state.sqlite"),
+    migrations: DEVICE_BUILD_SQLITE_MIGRATIONS,
+  });
+  t.after(() => {
+    database.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const store = createSqliteDeviceBuildStore({ database, legacyPath: join(root, "builds.json"), maintenance: false });
+  const build = store.create({ scheme: "Example", preferPrivateDelivery: true });
+  assert.equal(store.get(build.id).preferPrivateDelivery, true);
+  assert.equal(store.get(build.id).delivery.mode, "quick-tunnel");
+  build.state = "ready";
+  build.remoteBaseUrl = "https://mac.tail.ts.net";
+  build.expiresAt = "2026-11-26T23:00:00.000Z";
+  build.delivery = { mode: "custom", provider: "user-configured", expiresAt: build.expiresAt };
+  store.save(build);
+  assert.equal(store.get(build.id).remoteBaseUrl, build.remoteBaseUrl);
+});
 
 test("device builds group under one stable app identity", () => withStore((store) => {
   completeBuild(store, "Example", "com.example.app", "TEAM123", "1.0", "1");

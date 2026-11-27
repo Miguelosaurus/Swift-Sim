@@ -39,6 +39,7 @@ export function isDeviceBuildRecordRuntime(value) {
     !isNonNegativeInteger(value.revision) ||
     !hasString(value, "remoteBaseUrl") ||
     !isDelivery(value.delivery) ||
+    !optionalBoolean(value, "preferPrivateDelivery") ||
     !hasString(value, "project") ||
     !hasString(value, "workspace") ||
     !hasString(value, "scheme") ||

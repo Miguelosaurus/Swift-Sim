@@ -701,9 +701,15 @@ private struct ManagedAppDetailView: View {
                     Text(buildSummary(latest))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Label(latestBuildDetail(latest), systemImage: latest.state == "failed" ? "exclamationmark.circle" : latest.isPreparing ? "hammer" : latest.installationStatus.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
+                    let isInstalled = app.installationStatus(for: latest).isInstalled
+                    Label(latestBuildDetail(latest), systemImage: latest.state == "failed" ? "exclamationmark.circle" : latest.isPreparing ? "hammer" : isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(latest.state == "failed" ? Color.orange : latest.installationStatus.isInstalled ? Color.green : Color.blue)
+                        .foregroundStyle(latest.state == "failed" ? Color.orange : isInstalled ? Color.green : Color.blue)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let installed = app.recentInstalledApp?.versionLabel {
+                    Text("Installed on connected iPhone · \(installed)")
+                        .font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if app.isArchived {
@@ -767,13 +773,13 @@ private struct ManagedAppDetailView: View {
     private func latestActionSymbol(_ build: ManagedBuild) -> String {
         if build.isPreparing { return "clock" }
         if build.state == "failed" { return "exclamationmark.circle" }
-        if build.installationStatus.isInstalled { return "checkmark.circle" }
+        if app.installationStatus(for: build).isInstalled { return "checkmark.circle" }
         return build.isLinkActive ? "arrow.down.circle" : "info.circle"
     }
 
     private func latestActionTitle(_ build: ManagedBuild) -> String {
         if build.isPreparing { return "View build progress" }
-        if build.state == "failed" || build.installationStatus.isInstalled || !build.isLinkActive { return "View build details" }
+        if build.state == "failed" || app.installationStatus(for: build).isInstalled || !build.isLinkActive { return "View build details" }
         return app.builds.count > 1 ? "Install update" : "Install app"
     }
 
@@ -836,7 +842,9 @@ private struct ManagedAppDetailView: View {
     }
 
     private func historyButton(_ build: ManagedBuild) -> some View {
-        Button { sessionStore.reopen(build) } label: { BuildHistoryRow(build: build, isCurrent: false) }
+        Button { sessionStore.reopen(build) } label: {
+            BuildHistoryRow(build: build, installationStatus: app.installationStatus(for: build), isCurrent: false)
+        }
             .buttonStyle(.plain)
     }
 
@@ -847,7 +855,7 @@ private struct ManagedAppDetailView: View {
         if let deliveryStatus { return deliveryStatus.completionVerified ? .green : deliveryStatus.needsAttention ? .orange : .blue }
         if app.latestBuild?.isPreparing == true { return .blue }
         if app.latestBuild?.state == "failed" { return .orange }
-        switch app.latestBuild?.installationStatus {
+        switch app.latestBuild.map(app.installationStatus(for:)) {
         case .verified, .launchConfirmed: return .green
         case .requested, .differentVersion, .notInstalled: return .blue
         default: return .blue
@@ -855,10 +863,11 @@ private struct ManagedAppDetailView: View {
     }
 
     private func latestBuildDetail(_ build: ManagedBuild) -> String {
-        if build.origin == "xcode" && !build.installationStatus.isInstalled { return "Built in Xcode • no exported copy" }
+        let installationStatus = app.installationStatus(for: build)
+        if build.origin == "xcode" && !installationStatus.isInstalled { return "Built in Xcode • no exported copy" }
         if build.isPreparing { return "Building app" }
         if build.state == "failed" { return "Build failed. View details." }
-        switch build.installationStatus {
+        switch installationStatus {
         case .launchConfirmed: return "Installed & launched"
         case .verified: return "Installed"
         case .requested: return "Install requested"
@@ -871,6 +880,7 @@ private struct ManagedAppDetailView: View {
 
 private struct BuildHistoryRow: View {
     let build: ManagedBuild
+    let installationStatus: InstallationState
     let isCurrent: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -932,7 +942,7 @@ private struct BuildHistoryRow: View {
     private var icon: String {
         if build.isPreparing { return "hammer.circle.fill" }
         if build.state == "failed" { return "exclamationmark.triangle.fill" }
-        switch build.installationStatus {
+        switch installationStatus {
         case .verified, .launchConfirmed: return "checkmark.circle.fill"
         case .requested: return "arrow.down.circle.fill"
         case .differentVersion: return "arrow.triangle.2.circlepath.circle.fill"
@@ -944,7 +954,7 @@ private struct BuildHistoryRow: View {
     private var color: Color {
         if build.isPreparing { return .blue }
         if build.state == "failed" { return .orange }
-        switch build.installationStatus {
+        switch installationStatus {
         case .verified, .launchConfirmed: return .green
         case .requested, .differentVersion, .notInstalled: return .blue
         default: return build.isLinkActive ? .blue : .secondary
@@ -952,10 +962,10 @@ private struct BuildHistoryRow: View {
     }
 
     private var buildStatus: String {
-        if build.origin == "xcode" && !build.installationStatus.isInstalled { return "Built in Xcode" }
+        if build.origin == "xcode" && !installationStatus.isInstalled { return "Built in Xcode" }
         if build.isPreparing { return "Building" }
         if build.state == "failed" { return "Failed" }
-        switch build.installationStatus {
+        switch installationStatus {
         case .launchConfirmed: return "Installed & launched"
         case .verified: return "Installed"
         case .requested: return "Install requested"
@@ -1401,6 +1411,7 @@ private struct DeviceBuildView: View {
     }
 
     private var installedVersionLabel: String? {
+        if let observation = sessionStore.currentBuildInstalledApp { return observation.versionLabel }
         guard let device = verifiedDevice, !device.version.isEmpty else { return nil }
         guard !device.build.isEmpty else { return "Version \(device.version)" }
         return "Version \(device.version) (\(device.build))"
@@ -1449,6 +1460,9 @@ private struct DeviceBuildView: View {
             }
             return "This build opened successfully on your iPhone."
         case .verified:
+            if let installed = sessionStore.currentBuildInstalledApp?.versionLabel {
+                return "\(installed) is installed on the connected iPhone."
+            }
             if let installedVersionLabel, let name = verifiedDevice?.name, !name.isEmpty {
                 return "\(installedVersionLabel) is installed on \(name)."
             }
@@ -1552,6 +1566,11 @@ private struct ManagedAppRow: View {
                     HStack(spacing: 8) { buildStamp; statusStamp }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 5) { buildStamp; statusStamp }
                 }
+                if let installed = app.recentInstalledApp, installed.state == "installed",
+                   let build = installed.build, latestInstallation?.isInstalled == false {
+                    Text("Build \(build) installed on connected iPhone")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right")
@@ -1576,15 +1595,26 @@ private struct ManagedAppRow: View {
 
     private var deliveryStatus: AppDeliveryPresentation? { activity.deliveryStatus(for: app) }
 
+    private var latestInstallation: InstallationState? { app.latestBuild.map(app.installationStatus(for:)) }
+
     private var statusLabel: String {
-        if let deliveryStatus { return deliveryStatus.label(for: app.displayName.swiftSimDisplayName) }
-        return app.recentDetectedBuild == nil ? (app.latestBuild?.libraryStatusText ?? "No builds yet") : "Untracked Debug build detected" }
+        if app.recentInstalledApp != nil, latestInstallation?.isInstalled == true { return "Installed" }
+        if let deliveryStatus, app.recentInstalledApp == nil || deliveryStatus.code != "BUILD_INSTALLED" {
+            return deliveryStatus.label(for: app.displayName.swiftSimDisplayName)
+        }
+        if app.recentDetectedBuild != nil { return "Untracked Debug build detected" }
+        guard let latest = app.latestBuild, let latestInstallation else { return "No builds yet" }
+        return latest.libraryStatusText(installationStatus: latestInstallation)
+    }
 
     private var appAccent: Color {
-        if let deliveryStatus { return deliveryStatus.completionVerified ? .green : deliveryStatus.needsAttention ? .orange : .blue }
+        if app.recentInstalledApp != nil, latestInstallation?.isInstalled == true { return .green }
+        if let deliveryStatus, app.recentInstalledApp == nil || deliveryStatus.code != "BUILD_INSTALLED" {
+            return deliveryStatus.completionVerified ? .green : deliveryStatus.needsAttention ? .orange : .blue
+        }
         if app.recentDetectedBuild != nil { return .blue }
         if app.latestBuild?.state == "failed" { return .orange }
-        switch app.latestBuild?.installationStatus {
+        switch latestInstallation {
         case .verified, .launchConfirmed: return .green
         case .requested, .differentVersion, .notInstalled: return .blue
         default: return .blue

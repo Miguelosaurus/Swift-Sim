@@ -43,7 +43,21 @@ const COMMAND_OUTPUT_LIMIT_BYTES = 1_048_576;
 export function createSetupStatusService(dependencies) {
   validateDependencies(dependencies);
 
-  return Object.freeze({ setupStatus });
+  return Object.freeze({ setupStatus, privateDeviceDeliveryBaseURL });
+
+  /** @param {number} port */
+  async function privateDeviceDeliveryBaseURL(port) {
+    const [inspection, health] = await Promise.all([
+      inspectTailscaleBackends(),
+      readHelperHealth("127.0.0.1", port),
+    ]);
+    const { selected, conflict } = inspection;
+    const dnsName = selected?.parsed?.Self?.DNSName?.replace(/\.$/, "");
+    if (!health.ok || conflict || !selected?.parsed?.Self?.Online || !dnsName) return "";
+    const result = await runTailscaleCandidate(selected.candidate, ["serve", "status", "--json"]);
+    if (result.error || result.code !== 0) return "";
+    return privateDeviceServeURL(result.stdout, dnsName, port);
+  }
 
   /** @param {{ host: string, port: number }} input */
   async function setupStatus({ host, port }) {
@@ -253,6 +267,28 @@ export function createSetupStatusService(dependencies) {
         : {}),
     };
   }
+}
+
+/** @param {string} output @param {string} dnsName @param {number} port */
+export function privateDeviceServeURL(output, dnsName, port) {
+  if (!/^[a-z0-9.-]+\.ts\.net$/i.test(dnsName)) return "";
+  try {
+    const config = JSON.parse(output);
+    for (const [authority, site] of Object.entries(config?.Web || {})) {
+      const tlsPort = authority.slice(dnsName.length + 1);
+      if (
+        !authority.startsWith(`${dnsName}:`) ||
+        !/^\d{1,5}$/.test(tlsPort) ||
+        config?.TCP?.[tlsPort]?.HTTPS !== true ||
+        config?.AllowFunnel?.[authority]
+      )
+        continue;
+      const proxy = /** @type {{ Handlers?: Record<string, { Proxy?: string }> }} */ (site)
+        ?.Handlers?.["/"]?.Proxy;
+      if (proxy === `http://127.0.0.1:${port}`) return new URL(`https://${authority}`).origin;
+    }
+  } catch {}
+  return "";
 }
 
 /** @param {Record<string, { available?: boolean }>} info */

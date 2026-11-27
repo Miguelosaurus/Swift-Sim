@@ -40,6 +40,7 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   installTTLMinutes?: unknown,
  *   ttlMinutes?: unknown,
  *   preserveData?: boolean,
+ *   preferPrivateDelivery?: boolean,
  *   buildSettings?: unknown[],
  *   allowProvisioningUpdates?: boolean,
  *   control?: BuildControl,
@@ -87,6 +88,7 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   signals: SignalRuntime,
  *   artifactRetention?: ArtifactRetentionLike,
  *   announceReadyBuild(buildID: string): Promise<unknown>,
+ *   privateDeliveryBaseURL?(): Promise<string>,
  *   reportRetentionError?(message: string): unknown,
  * }} DeviceBuildRuntimeDependencies */
 
@@ -147,6 +149,7 @@ export function createDeviceBuildRuntimeController(dependencies) {
       configuration: values.configuration || "Release",
       remoteBaseUrl,
       delivery,
+      preferPrivateDelivery: !values.delivery && !remoteBaseUrl,
       exportMethod: values["export-method"] || "development",
       ttlMinutes: values["ttl-minutes"],
       preserveData: !values["replace-app-data"],
@@ -164,7 +167,13 @@ export function createDeviceBuildRuntimeController(dependencies) {
     try {
       ensureBuildNotCancelled(build);
       const ttlMinutes = normalizeDeviceBuildTTLMinutes(build.installTTLMinutes);
-      if (build.remoteBaseUrl || build.delivery?.mode === "custom") {
+      const privateBaseURL =
+        build.preferPrivateDelivery && !build.remoteBaseUrl && !build.pendingRenewal
+          ? await dependencies.privateDeliveryBaseURL?.()
+          : "";
+      ensureBuildNotCancelled(build);
+      if (privateBaseURL || build.remoteBaseUrl || build.delivery?.mode === "custom") {
+        if (privateBaseURL) build.remoteBaseUrl = privateBaseURL;
         build.expiresAt = dependencies.capabilityExpiresAt({
           ttlMinutes,
           deliveryExpiresAt: "",
@@ -376,7 +385,7 @@ export function createDeviceBuildRuntimeController(dependencies) {
         });
       }
       build.state = "delivering";
-      buildLogs(build).push("Creating temporary install link.");
+      buildLogs(build).push("Preparing install link.");
       dependencies.store.save(build);
       const readyBuild = await prepareDelivery(build);
       buildLogs(readyBuild).push("Install link is ready.");

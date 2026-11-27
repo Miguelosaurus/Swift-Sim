@@ -116,6 +116,7 @@ test("createBuild preserves validation, defaults, and build-setting projection",
     "replace-app-data": true,
   });
   assert.equal(created.scheme, "App");
+  assert.equal(created.preferPrivateDelivery, true);
   assert.deepEqual(created.buildSettings, ["A=1", "B=2"]);
   assert.equal(created.allowProvisioningUpdates, true);
   assert.equal(created.preserveData, false);
@@ -139,6 +140,22 @@ test("prepareDelivery preserves custom and quick-tunnel projections with clock-o
   assert.ok(quick.logs.includes("Temporary HTTPS install link is ready. Tailscale is not required."));
   assert.equal(stopped.length, 0);
   assert.ok(saved.some((entry) => entry.id === "quick" && entry.state === "ready"));
+});
+
+test("automatic ready builds use the private route, with an explicit public override and a fallback", async () => {
+  let baseURL = "https://mac.tail.ts.net";
+  const { deps } = harness({ privateDeliveryBaseURL: async () => baseURL });
+  const runtime = createDeviceBuildRuntimeController(deps);
+  const automatic = { ...build("automatic"), preferPrivateDelivery: true };
+  const ready = await runtime.prepareDelivery(automatic);
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.remoteBaseUrl, baseURL);
+  assert.equal(ready.delivery.mode, "custom");
+  assert.equal(ready.delivery.generation, undefined);
+  assert.equal((await runtime.prepareDelivery(build("explicit"))).delivery.mode, "quick-tunnel");
+  baseURL = "";
+  const fallback = { ...build("fallback"), preferPrivateDelivery: true };
+  assert.equal((await runtime.prepareDelivery(fallback)).delivery.mode, "quick-tunnel");
 });
 
 test("prepareDelivery releases a started generation when cancellation wins after ensure", async () => {

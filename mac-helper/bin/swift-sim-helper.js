@@ -59,6 +59,7 @@ import { createSessionRuntimeController } from "../src/sessionRuntimeController.
 import { createDeviceBuildRuntimeController } from "../src/deviceBuildRuntimeController.js";
 import { createDeviceBuildArtifactRetentionCompatibility } from "../src/deviceBuildArtifactRetentionCompatibility.js";
 import { createSetupStatusService } from "../src/commands/setupStatusService.js";
+import { installedAppObservation } from "../src/deviceInventory.js";
 import { fetchRuntimeHealth } from "../src/runtimeHealth.js";
 import { liveDeliveryService } from "../src/liveDeliveryService.js";
 import { liveRuntimeLockManager } from "../src/liveEngineLifecycleLock.js";
@@ -158,6 +159,9 @@ function initializeCompatibilityRuntime({ announceReadyBuild } = {}) {
         loadPairing: () => pairingStore.current(),
       });
     },
+    privateDeliveryBaseURL: () => setupStatusRuntime.privateDeviceDeliveryBaseURL(
+      Number(process.env.SWIFT_SIM_PORT || DEFAULT_PORT),
+    ),
     reportRetentionError: (message) => console.error(message),
     delivery: deviceDelivery,
     pathExists: existsSync,
@@ -332,6 +336,7 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     listBuilds: () => deviceBuildStore.list(),
     projectBuild: projectDeviceBuild,
     listApps: (options) => deviceBuildStore.listApps(options),
+    observeInstalledApps: () => deviceInventory.observeInstalledApps(),
     projectApp: projectDeviceApp,
     getApp: (appID) => deviceBuildStore.getApp(appID),
     setAppArchived: (appID, archived) => deviceBuildStore.setAppArchived(appID, archived),
@@ -522,9 +527,11 @@ function projectDeviceBuild(build) {
   return publicDeviceBuild(deviceBuildRuntime.projectBuildState(build));
 }
 
-function projectDeviceApp(app) {
+function projectDeviceApp(app, inventory) {
   const projected = publicDeviceApp({ ...app, builds: (app.builds || []).map((build) => deviceBuildRuntime.projectBuildState(build)) });
   const detectedBuild = remoteLaunchVerifier?.detectedBuildFor(app);
   const deliveryStatus = appDeliveryStatus?.(app.id);
-  return { ...projected, ...(deliveryStatus ? { deliveryStatus } : {}), ...(detectedBuild ? { detectedBuild } : {}) };
+  const installedApp = installedAppObservation(inventory, app);
+  return { ...projected, ...(deliveryStatus ? { deliveryStatus } : {}),
+    ...(detectedBuild ? { detectedBuild } : {}), ...(installedApp ? { installedApp } : {}) };
 }

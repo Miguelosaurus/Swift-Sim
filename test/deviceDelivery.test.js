@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { quickTunnelFailure } from "../mac-helper/src/deviceDeliveryCore.js";
 import {
   DeviceDeliveryAdapter,
   deliveryGenerationLogPath,
@@ -24,6 +25,13 @@ test("quick tunnel URL parser ignores terminal formatting", () => {
     parseQuickTunnelUrl(output),
     "https://quiet-river-example.trycloudflare.com"
   );
+});
+
+test("quick tunnel rate limiting survives the manager's fallback error", () => {
+  const fallback = "Tunnel exited before expiry (1).";
+  assert.match(quickTunnelFailure("ERR Error unmarshaling QuickTunnel response: error code: 1015", fallback), /Cloudflare rate-limited.*1015/);
+  assert.match(quickTunnelFailure('status_code="429 Too Many Requests"', fallback), /Cloudflare rate-limited/);
+  assert.equal(quickTunnelFailure("connection refused", fallback), fallback);
 });
 
 test("public delivery gateway exposes only token-scoped install routes", () => {

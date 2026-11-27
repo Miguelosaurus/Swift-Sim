@@ -202,6 +202,7 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
       exportMethod: source.exportMethod,
       preserveData: true,
       delivery: "quick-tunnel",
+      preferPrivateDelivery: true,
       ttlMinutes: source.installTTLMinutes || source.ttlMinutes,
     });
     build.buildSettings = Array.isArray(source.buildSettings) ? [...source.buildSettings] : [];

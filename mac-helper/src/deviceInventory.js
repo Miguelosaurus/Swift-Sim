@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 const DEFAULT_VERIFICATION_CACHE_MS = 5_000;
 const MAX_VERIFICATION_CACHE_ENTRIES = 64;
+const LIBRARY_INVENTORY_CACHE_MS = 15_000;
+const LIBRARY_INVENTORY_DEADLINE_MS = 5_000;
 const DEFAULT_DEVICECTL_DEADLINE_MS = 20_000;
 const DEFAULT_VERIFICATION_DEADLINE_MS = 20_000;
 const DEFAULT_FORCE_KILL_DELAY_MS = 1_000;
@@ -26,6 +28,34 @@ export class DeviceInventoryAdapter {
       DEFAULT_VERIFICATION_DEADLINE_MS,
     );
     this.verificationCache = new Map();
+    this.libraryInventory = { expiresAt: 0 };
+  }
+
+  // Observe the Mac's one reachable Xcode-paired iPhone. Do not choose between phones
+  // by their order in CoreDevice, or treat a failed query as an empty inventory.
+  observeInstalledApps() {
+    const cached = this.libraryInventory;
+    if (cached.promise) return cached.promise;
+    if (cached.expiresAt > this.now()) return Promise.resolve(cached.snapshot);
+    const promise = this.readInstalledApps().catch(() => null).then((snapshot) => {
+      this.libraryInventory = { snapshot, expiresAt: this.now() + LIBRARY_INVENTORY_CACHE_MS };
+      return snapshot;
+    });
+    this.libraryInventory = { promise, expiresAt: 0 };
+    return promise;
+  }
+
+  async readInstalledApps() {
+    const deadlineAt = Date.now() + LIBRARY_INVENTORY_DEADLINE_MS;
+    const devices = (await this.runWithinVerificationDeadline(["list", "devices"], deadlineAt))?.result?.devices;
+    const phones = Array.isArray(devices) ? devices.filter(isPairedIPhone) : [];
+    if (phones.length !== 1) return null;
+    const response = await this.runWithinVerificationDeadline([
+      "device", "info", "apps", "--device", phones[0].identifier, "--include-default-apps",
+    ], deadlineAt);
+    const apps = response?.result?.apps;
+    if (!Array.isArray(apps) || apps.some(app => typeof app?.bundleIdentifier !== "string")) return null;
+    return { apps, observedAt: new Date(this.now()).toISOString() };
   }
 
   async verifyApp(bundleIdentifier, expected = {}) {
@@ -148,6 +178,28 @@ export function physicalIOSDevices(payload) {
       name: device.hardwareProperties?.marketingName || "iPhone",
       udid: device.hardwareProperties.udid,
     }));
+}
+
+function isPairedIPhone(device) {
+  const hardware = device?.hardwareProperties;
+  const connection = device?.connectionProperties;
+  return hardware?.platform === "iOS" && hardware.reality === "physical"
+    && /^iPhone/.test(hardware.productType || hardware.marketingName || "")
+    && Boolean(device.identifier)
+    && (connection?.pairingState ?? device.deviceProperties?.pairingState) === "paired"
+    && ["connected", "disconnected"].includes(connection?.tunnelState);
+}
+
+export function installedAppObservation(snapshot, { bundleIdentifier, teamID }) {
+  if (!snapshot || !bundleIdentifier || !teamID) return null;
+  const matching = snapshot.apps.filter(app => app.bundleIdentifier === bundleIdentifier);
+  if (!matching.length) return { state: "not-installed", observedAt: snapshot.observedAt };
+  if (matching.length !== 1) return null;
+  const [app] = matching;
+  if ((app.teamIdentifier && app.teamIdentifier !== teamID)
+    || typeof app.version !== "string" || !app.version
+    || typeof app.bundleVersion !== "string" || !app.bundleVersion) return null;
+  return { state: "installed", version: app.version, build: app.bundleVersion, observedAt: snapshot.observedAt };
 }
 
 export function runCommandWithDeadline(command, args, {

@@ -219,6 +219,7 @@ final class ActivityCenter: ObservableObject {
     @Published var selectedEvent: ActivityEvent?
     var onOpenEvent: ((ActivityEvent) async -> Void)?
     var onForegroundEvent: ((ActivityEvent) -> Void)?
+    var onActivePoll: (() async -> Void)?
 
     private var mac: PairedMac?
     private var generation: UInt64 = 0
@@ -300,6 +301,8 @@ final class ActivityCenter: ObservableObject {
         poll = Task { [weak self] in
             var turns = 0
             while !Task.isCancelled {
+                await self?.onActivePoll?()
+                guard !Task.isCancelled else { return }
                 if turns % 6 == 0 { await self?.synchronizeRegistration() }
                 await self?.refresh()
                 turns += 1

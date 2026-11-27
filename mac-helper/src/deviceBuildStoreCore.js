@@ -54,6 +54,7 @@ export class DeviceBuildStore {
         provider: input.remoteBaseUrl ? "user-configured" : "cloudflare-quick-tunnel",
         expiresAt: "",
       },
+      ...(input.preferPrivateDelivery === true ? { preferPrivateDelivery: true } : {}),
       project: input.project || "",
       workspace: input.workspace || "",
       scheme: input.scheme || "",
