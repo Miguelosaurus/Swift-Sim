@@ -8,6 +8,7 @@ import {
 } from "../deviceBuildCapability.js";
 import { sanitizePublicBuildLogs } from "../publicBuildLogs.js";
 import { readBuildIcon } from "../deviceBuildIcon.js";
+import { installRequestUsesUnscopedInventory } from "../deviceVerificationGate.js";
 
 /**
  * @typedef {Record<string, unknown> & {
@@ -28,7 +29,7 @@ import { readBuildIcon } from "../deviceBuildIcon.js";
  *   pairingTokenMatches(request: unknown, url: URL): boolean,
  *   getBuild(buildID: string): BuildRecord | null | undefined,
  *   saveBuild(build: BuildRecord): unknown,
- *   markInstallRequested(buildID: string): BuildRecord | null | undefined,
+ *   markInstallRequested(buildID: string, options: { verify: boolean }): BuildRecord | null | undefined,
  *   saveVerification(buildID: string, verification: unknown): BuildRecord | null | undefined,
  *   verifyBuild(build: BuildRecord): Promise<unknown>,
  *   claimVerification(build: BuildRecord, options: { now: number }): boolean,
@@ -100,7 +101,9 @@ export function createDeviceBuildCapabilityApplicationService(dependencies) {
       }
       if (input.operation === "install-request") {
         if (!usePairedMac && !capabilityMutationReady(build)) return unavailableBuild();
-        const requested = dependencies.markInstallRequested(build.id);
+        const requested = dependencies.markInstallRequested(build.id, {
+          verify: installRequestUsesUnscopedInventory(input.request),
+        });
         if (!requested) return notFound("This build is no longer available.");
         return json(
           200,

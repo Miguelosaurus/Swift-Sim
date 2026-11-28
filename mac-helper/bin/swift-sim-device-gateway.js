@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { URL } from "node:url";
 import { parseArgs } from "node:util";
 import { DeviceInventoryAdapter } from "../src/deviceInventory.js";
+import { installRequestUsesUnscopedInventory } from "../src/deviceVerificationGate.js";
 import {
   buildManifest,
   deviceBuildLinks,
@@ -35,8 +36,8 @@ const store = {
   get(id) {
     return buildStore().get(id);
   },
-  markInstallRequested(buildID) {
-    return buildStore().markInstallRequested(buildID);
+  markInstallRequested(buildID, options) {
+    return buildStore().markInstallRequested(buildID, options);
   },
   saveVerification(buildID, verification) {
     return buildStore().saveVerification(buildID, verification);
@@ -53,6 +54,8 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || `${host}:${port}`}`);
     if (req.method === "GET" && url.pathname === "/health") {
+      if (process.env.SWIFT_SIM_GATEWAY_INSTANCE)
+        res.setHeader("x-swift-sim-gateway-instance", process.env.SWIFT_SIM_GATEWAY_INSTANCE);
       return json(res, 200, { ok: true, helper: "swift-sim-device-gateway" });
     }
 
@@ -92,7 +95,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, deviceBuildLinks(resolved.capability, remoteBaseURL));
       }
       if (req.method === "POST" && action === "install-request") {
-        const requested = store.markInstallRequested(buildID);
+        const requested = store.markInstallRequested(buildID, { verify: installRequestUsesUnscopedInventory(req) });
         if (!requested) return notFound(res, "Unknown device build.");
         return json(res, 200, publicDeviceBuild(projectCapability(requested, resolved.capability)));
       }

@@ -1,11 +1,14 @@
 import "./lockOwnershipPreload.js";
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const DEFAULT_VERIFICATION_CACHE_MS = 5_000;
 const MAX_VERIFICATION_CACHE_ENTRIES = 64;
+const LIBRARY_INVENTORY_CACHE_MS = 15_000;
+const LIBRARY_INVENTORY_DEADLINE_MS = 5_000;
 const DEFAULT_DEVICECTL_DEADLINE_MS = 20_000;
 const DEFAULT_VERIFICATION_DEADLINE_MS = 20_000;
 const DEFAULT_FORCE_KILL_DELAY_MS = 1_000;
@@ -26,6 +29,57 @@ export class DeviceInventoryAdapter {
       DEFAULT_VERIFICATION_DEADLINE_MS,
     );
     this.verificationCache = new Map();
+    this.libraryInventory = new Map();
+  }
+
+  // The selector is scoped to the current private Mac pairing. Keep separate
+  // observations when more than one Companion is reading this library.
+  observeInstalledApps(selector, pairingToken) {
+    if (typeof selector !== "string" || !/^[a-f0-9]{64}$/.test(selector) || !pairingToken)
+      return Promise.resolve(null);
+    const key = inventoryDeviceSelector(selector, pairingToken);
+    const cached = this.libraryInventory.get(key);
+    if (cached?.promise) return cached.promise;
+    if (cached?.expiresAt > this.now()) return Promise.resolve(cached.snapshot);
+    this.libraryInventory.delete(key);
+    if (this.libraryInventory.size >= 4) {
+      const settled = [...this.libraryInventory].find(([, entry]) => !entry.promise);
+      if (!settled) return Promise.resolve(null);
+      this.libraryInventory.delete(settled[0]);
+    }
+    const promise = this.readInstalledApps(selector, pairingToken).catch(() => null).then((snapshot) => {
+      this.libraryInventory.set(key, { snapshot, expiresAt: this.now() + LIBRARY_INVENTORY_CACHE_MS });
+      return snapshot;
+    });
+    this.libraryInventory.set(key, { promise });
+    return promise;
+  }
+
+  async selectInventoryDevice(deviceID, pairingToken) {
+    const normalized = normalizedInventoryID(deviceID);
+    if (!normalized || !pairingToken) return "";
+    const devices = await this.listInventoryPhones(Date.now() + LIBRARY_INVENTORY_DEADLINE_MS);
+    const matches = devices.filter(device => [device.identifier, device.hardwareProperties.udid]
+      .some(value => normalizedInventoryID(value) === normalized));
+    return matches.length === 1 ? inventoryDeviceSelector(matches[0].hardwareProperties.udid, pairingToken) : "";
+  }
+
+  async listInventoryPhones(deadlineAt) {
+    const devices = (await this.runWithinVerificationDeadline(["list", "devices"], deadlineAt))?.result?.devices;
+    return Array.isArray(devices) ? devices.filter(isPairedIPhone) : [];
+  }
+
+  async readInstalledApps(selector, pairingToken) {
+    const deadlineAt = Date.now() + LIBRARY_INVENTORY_DEADLINE_MS;
+    const phones = (await this.listInventoryPhones(deadlineAt)).filter(device =>
+      inventoryDeviceSelector(device.hardwareProperties.udid, pairingToken) === selector);
+    if (phones.length !== 1) return null;
+    const response = await this.runWithinVerificationDeadline([
+      "device", "info", "apps", "--device", phones[0].identifier, "--include-default-apps",
+    ], deadlineAt);
+    const apps = response?.result?.apps;
+    if (!Array.isArray(apps) || apps.some(app => typeof app?.bundleIdentifier !== "string")) return null;
+    return { apps, observedAt: new Date(this.now()).toISOString() };
   }
 
   async verifyApp(bundleIdentifier, expected = {}) {
@@ -148,6 +202,39 @@ export function physicalIOSDevices(payload) {
       name: device.hardwareProperties?.marketingName || "iPhone",
       udid: device.hardwareProperties.udid,
     }));
+}
+
+function isPairedIPhone(device) {
+  const hardware = device?.hardwareProperties;
+  const connection = device?.connectionProperties;
+  return hardware?.platform === "iOS" && hardware.reality === "physical"
+    && /^iPhone/.test(hardware.productType || hardware.marketingName || "")
+    && Boolean(device.identifier)
+    && Boolean(normalizedInventoryID(hardware.udid))
+    && (connection?.pairingState ?? device.deviceProperties?.pairingState) === "paired"
+    && ["connected", "disconnected"].includes(connection?.tunnelState);
+}
+
+function normalizedInventoryID(value) {
+  return typeof value === "string" && /^[a-z0-9-]{8,80}$/i.test(value) ? value.toLowerCase() : "";
+}
+
+export function inventoryDeviceSelector(deviceID, pairingToken) {
+  return createHmac("sha256", pairingToken)
+    .update(`swift-sim-installed-apps-v1\0${normalizedInventoryID(deviceID)}`)
+    .digest("hex");
+}
+
+export function installedAppObservation(snapshot, { bundleIdentifier, teamID }) {
+  if (!snapshot || !bundleIdentifier || !teamID) return null;
+  const matching = snapshot.apps.filter(app => app.bundleIdentifier === bundleIdentifier);
+  if (!matching.length) return { state: "not-installed", observedAt: snapshot.observedAt };
+  if (matching.length !== 1) return null;
+  const [app] = matching;
+  if ((app.teamIdentifier && app.teamIdentifier !== teamID)
+    || typeof app.version !== "string" || !app.version
+    || typeof app.bundleVersion !== "string" || !app.bundleVersion) return null;
+  return { state: "installed", version: app.version, build: app.bundleVersion, observedAt: snapshot.observedAt };
 }
 
 export function runCommandWithDeadline(command, args, {

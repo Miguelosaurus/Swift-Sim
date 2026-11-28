@@ -49,14 +49,16 @@ export function publishDeliveryGenerationState(path, state) {
   return mutateDeliveryGenerationState(path, generation, (current) => ({
     ...(current || {}),
     ...structuredClone(state),
+    ...(Date.parse(current?.expiresAt) > (Date.parse(state.expiresAt) || -Infinity)
+      ? { expiresAt: current.expiresAt } : {}),
     generation,
     references: generationReferences(current || state),
   }), { allowMissing: true });
 }
 
-export function addDeliveryGenerationReference(path, generation, referenceID) {
+export function addDeliveryGenerationReference(path, generation, referenceID, { expiresAt = "" } = {}) {
   const normalizedReference = String(referenceID || "").trim();
-  if (!normalizedReference) {
+  if (!normalizedReference && !expiresAt) {
     return readDeliveryGenerationState(path, { allowMissing: false });
   }
   return mutateDeliveryGenerationState(path, generation, (current) => {
@@ -64,10 +66,11 @@ export function addDeliveryGenerationReference(path, generation, referenceID) {
       throw new Error("The delivery generation is no longer reusable.");
     }
     const references = generationReferences(current);
-    if (!references.includes(normalizedReference)) references.push(normalizedReference);
+    if (normalizedReference && !references.includes(normalizedReference)) references.push(normalizedReference);
     return {
       ...current,
       references,
+      ...(Date.parse(expiresAt) > Date.parse(current.expiresAt) ? { expiresAt } : {}),
       updatedAt: new Date().toISOString(),
     };
   });

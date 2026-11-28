@@ -12,6 +12,20 @@ const HOT = [{ path: "Card.swift", kind: "swift", status: "modified", beforeSour
 const STRUCTURAL = [{ path: "Model.swift", kind: "swift", status: "modified", beforeSource: "struct Model { var count = 0 }", afterSource: "struct Model { var count = 0; var title = \"new\" }" }];
 const build = () => ({ state: "ready", expiresAt: "2026-08-02T12:00:00.000Z", preserveData: true, signing: { warnings: [] }, installation: { state: "unknown" }, links: { universalLink: "https://mac.example.test/d/build-1?token=opaque-token", customScheme: "swift-sim://device-build/build-1?token=opaque-token" } });
 
+test("managed route wait reports the saved build without attempting an install", async () => {
+  const id = "ab61354b-4749-43f0-9ce7-29451980da5f";
+  let installs = 0;
+  const result = await deliverChange({
+    files: STRUCTURAL,
+    runtimeCheck: async () => ({ ok: true }),
+    buildDevice: async () => ({ id, state: "ready", expiresAt: "", delivery: { mode: "managed-tunnel" } }),
+    installBuild: async () => { installs++; },
+  });
+  assert.equal(result.outcome, "install-link-pending");
+  assert.deepEqual(result.delivery, { kind: "install-pending", buildId: id });
+  assert.equal(installs, 0);
+});
+
 test("implicit snapshots use scoped queue state and exact installed sources", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "swift-sim-before-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

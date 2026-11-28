@@ -12,6 +12,7 @@ import { createLiveDeliveryQueue } from "./liveDeliveryQueue.js";
 import { sameBinaryScope } from "./liveDeliverySnapshots.js";
 import { projectLiveDelivery } from "./liveDeliveryRuntime.js";
 import { canonicalProjectPath } from "./liveSessionDescriptor.js";
+import { MANAGED_DELIVERY_RETRY, MANAGED_DELIVERY_UNAVAILABLE } from "./managedDeliveryProtocol.js";
 
 const activeDeliveries = new Map();
 
@@ -136,6 +137,10 @@ async function fallback({ buildDevice, installBuild, build, project, workspace, 
     const { message, code } = buildFailureNotice(error);
     return deliveryEnvelope({ outcome: code === "PROTOCOL_MISMATCH" || code === "HELPER_UNAVAILABLE" ? "needs-user-action" : "failed", message, reasonCode: code, fallbackReasonCode: reasonCode, error: { code, message }, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
   }
+  if (built?.state === "ready" && built.delivery?.mode === "managed-tunnel" && !built.expiresAt)
+    return deliveryEnvelope({ outcome: "install-link-pending", message: MANAGED_DELIVERY_RETRY,
+      reasonCode: MANAGED_DELIVERY_UNAVAILABLE, delivery: { kind: "install-pending", buildId: built.id },
+      timing: { totalMs: elapsed(now, startedAt) } });
   const liveNotice = built?.liveReload?.archiveFallback ? " Hot reload is off for this build." : "";
   let installGuidance = "";
   if (typeof installBuild === "function" && built?.id && built?.state === "ready") {

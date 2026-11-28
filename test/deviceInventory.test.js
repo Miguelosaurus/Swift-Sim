@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DeviceInventoryAdapter,
+  installedAppObservation,
+  inventoryDeviceSelector,
   physicalIOSDevices,
   runCommandWithDeadline,
 } from "../mac-helper/src/deviceInventory.js";
@@ -26,6 +28,98 @@ const devicePayload = {
     ],
   },
 };
+
+test("library observes external installs and removals without writing a build receipt", async () => {
+  let now = Date.parse("2026-11-26T12:00:00Z");
+  const phone = {
+    ...devicePayload.result.devices[0],
+    connectionProperties: { pairingState: "paired", tunnelState: "disconnected" },
+  };
+  const other = { ...phone, identifier: "offline", connectionProperties: { pairingState: "paired", tunnelState: "unavailable" } };
+  const identity = { bundleIdentifier: "com.example.app", teamID: "EXAMPLETEAM" };
+  let installed = [{ bundleIdentifier: identity.bundleIdentifier, version: "1.5", bundleVersion: "129" }];
+  let appReads = 0;
+  const adapter = new DeviceInventoryAdapter({ now: () => now, run: async (args) => {
+    if (args[0] === "list") return { result: { devices: [phone, other] } };
+    appReads++;
+    assert.deepEqual(args, ["device", "info", "apps", "--device", phone.identifier, "--include-default-apps"]);
+    return { result: { apps: installed } };
+  } });
+  const token = "pairing-fixture";
+  const selector = await adapter.selectInventoryDevice(phone.identifier, token);
+  const observe = () => adapter.observeInstalledApps(selector, token);
+  const [first, duplicate] = await Promise.all([observe(), observe()]);
+  assert.equal(first, duplicate);
+  assert.deepEqual(installedAppObservation(first, identity), {
+    state: "installed", version: "1.5", build: "129", observedAt: new Date(now).toISOString(),
+  });
+  installed = [{ bundleIdentifier: identity.bundleIdentifier, version: "1.6", bundleVersion: "130" }];
+  assert.equal(installedAppObservation(await observe(), identity).build, "129");
+  now += 15_001;
+  assert.equal(installedAppObservation(await observe(), identity).build, "130");
+  installed = [];
+  now += 15_001;
+  assert.deepEqual(installedAppObservation(await observe(), identity), {
+    state: "not-installed", observedAt: new Date(now).toISOString(),
+  });
+  assert.equal(appReads, 3);
+});
+
+test("library inventory leaves ambiguous, unreachable and different-team evidence unknown", async () => {
+  const phones = ["phone-one", "phone-two"].map(identifier => ({
+    ...devicePayload.result.devices[0], identifier,
+    connectionProperties: { pairingState: "paired", tunnelState: "connected" },
+  }));
+  let selected = phones;
+  let apps = { result: {} };
+  let appReads = 0;
+  let now = 0;
+  const adapter = new DeviceInventoryAdapter({ now: () => now, run: async (args) => {
+    if (args[0] === "list") return { result: { devices: selected } };
+    appReads++;
+    return apps;
+  } });
+  assert.equal(await adapter.observeInstalledApps(), null);
+  const token = "pairing-fixture";
+  const selector = inventoryDeviceSelector(phones[0].hardwareProperties.udid, token);
+  assert.equal(await adapter.observeInstalledApps(selector, token), null);
+  assert.equal(appReads, 0);
+  selected = phones.slice(0, 1);
+  now += 15_001;
+  assert.equal(await adapter.observeInstalledApps(selector, token), null);
+  apps = { result: { apps: [{ bundleIdentifier: "com.example.app", teamIdentifier: "DIFFERENT", version: "1", bundleVersion: "2" }] } };
+  now += 15_001;
+  assert.equal(installedAppObservation(await adapter.observeInstalledApps(selector, token), {
+    bundleIdentifier: "com.example.app", teamID: "EXAMPLETEAM",
+  }), null);
+});
+
+test("two reachable iPhones get only their own installed version, with no unmatched fallback", async () => {
+  const phones = ["iphone-one", "iphone-two"].map((identifier) => ({
+    ...devicePayload.result.devices[0], identifier,
+    hardwareProperties: { ...devicePayload.result.devices[0].hardwareProperties, udid: `${identifier}-udid` },
+    connectionProperties: { pairingState: "paired", tunnelState: "connected" },
+  }));
+  const appReads = [];
+  const adapter = new DeviceInventoryAdapter({ run: async (args) => {
+    if (args[0] === "list") return { result: { devices: phones } };
+    const device = args[args.indexOf("--device") + 1];
+    appReads.push(device);
+    return { result: { apps: [{ bundleIdentifier: "com.example.app", version: "1.0",
+      bundleVersion: device === phones[0].identifier ? "129" : "130" }] } };
+  } });
+  const token = "pairing-fixture";
+  const first = await adapter.selectInventoryDevice(phones[0].identifier, token);
+  const second = await adapter.selectInventoryDevice(phones[1].hardwareProperties.udid, token);
+  const [one, two] = await Promise.all([
+    adapter.observeInstalledApps(first, token), adapter.observeInstalledApps(second, token),
+  ]);
+  assert.equal(one.apps[0].bundleVersion, "129");
+  assert.equal(two.apps[0].bundleVersion, "130");
+  assert.equal(await adapter.observeInstalledApps(first, "different-pairing"), null);
+  assert.equal(await adapter.observeInstalledApps(), null);
+  assert.deepEqual(appReads.sort(), ["iphone-one", "iphone-two"]);
+});
 
 test("physical device parsing excludes simulators and private device names", () => {
   assert.deepEqual(physicalIOSDevices(devicePayload), [

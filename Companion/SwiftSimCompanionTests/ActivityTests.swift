@@ -17,6 +17,22 @@ final class ActivityTests: XCTestCase {
         return (UserDefaults(suiteName: name)!, name)
     }
 
+    @MainActor
+    func testActivePairingPollsLibraryWithoutAnyNotificationOrActivityEvent() async {
+        let (storage, name) = defaults()
+        defer { storage.removePersistentDomain(forName: name) }
+        let refreshed = expectation(description: "Paired library refreshed")
+        let center = ActivityCenter(defaults: storage, transport: { _ in
+            throw URLError(.notConnectedToInternet)
+        })
+        center.onActivePoll = { refreshed.fulfill() }
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        center.setActive(true)
+        await fulfillment(of: [refreshed], timeout: 2)
+        center.setActive(false)
+        XCTAssertTrue(center.events.isEmpty)
+    }
+
     func testFeedRejectsMalformedEventsAndUnboundPayloads() throws {
         var invalid = event()
         invalid["id"] = "https://arbitrary.example/install?token=secret"

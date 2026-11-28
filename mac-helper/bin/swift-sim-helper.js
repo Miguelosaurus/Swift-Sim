@@ -59,6 +59,7 @@ import { createSessionRuntimeController } from "../src/sessionRuntimeController.
 import { createDeviceBuildRuntimeController } from "../src/deviceBuildRuntimeController.js";
 import { createDeviceBuildArtifactRetentionCompatibility } from "../src/deviceBuildArtifactRetentionCompatibility.js";
 import { createSetupStatusService } from "../src/commands/setupStatusService.js";
+import { installedAppObservation } from "../src/deviceInventory.js";
 import { fetchRuntimeHealth } from "../src/runtimeHealth.js";
 import { liveDeliveryService } from "../src/liveDeliveryService.js";
 import { liveRuntimeLockManager } from "../src/liveEngineLifecycleLock.js";
@@ -332,13 +333,19 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     listBuilds: () => deviceBuildStore.list(),
     projectBuild: projectDeviceBuild,
     listApps: (options) => deviceBuildStore.listApps(options),
+    observeInstalledApps: (req, url) => deviceInventory.observeInstalledApps(
+      req.headers["x-swift-sim-inventory-device"],
+      bearerToken(req) || url.searchParams.get("token"),
+    ),
     projectApp: projectDeviceApp,
     getApp: (appID) => deviceBuildStore.getApp(appID),
     setAppArchived: (appID, archived) => deviceBuildStore.setAppArchived(appID, archived),
     findRebuild: (options) => deviceBuildStore.findRebuild(options),
     latestReusableBuildForApp: (appID) => deviceBuildStore.latestReusableBuildForApp(appID),
     pathExists: existsSync,
-    createRebuild: (source, options) => deviceBuildStore.createRebuild(source, options),
+    createRebuild: (source, options) => deviceBuildStore.createRebuild(source, {
+      ...options, delivery: deviceBuildRuntime.defaultDeliveryMode(),
+    }),
     startBuild: (build) => deviceBuildRuntime.startBuild(build),
     deleteApp: (appID, options) => deviceBuildStore.deleteApp(appID, options),
     drainDeliveryReferences: () => deviceBuildRuntime.drainDeliveryReferences(),
@@ -361,7 +368,7 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     pairingTokenMatches,
     getBuild: (buildID) => deviceBuildStore.get(buildID),
     saveBuild: (build) => deviceBuildStore.save(build),
-    markInstallRequested: (buildID) => deviceBuildStore.markInstallRequested(buildID),
+    markInstallRequested: (buildID, options) => deviceBuildStore.markInstallRequested(buildID, options),
     saveVerification: (buildID, verification) => deviceBuildStore.saveVerification(buildID, verification),
     verifyBuild: verifyDeviceBuild,
     claimVerification: claimDeviceVerification,
@@ -522,9 +529,11 @@ function projectDeviceBuild(build) {
   return publicDeviceBuild(deviceBuildRuntime.projectBuildState(build));
 }
 
-function projectDeviceApp(app) {
+function projectDeviceApp(app, inventory) {
   const projected = publicDeviceApp({ ...app, builds: (app.builds || []).map((build) => deviceBuildRuntime.projectBuildState(build)) });
   const detectedBuild = remoteLaunchVerifier?.detectedBuildFor(app);
   const deliveryStatus = appDeliveryStatus?.(app.id);
-  return { ...projected, ...(deliveryStatus ? { deliveryStatus } : {}), ...(detectedBuild ? { detectedBuild } : {}) };
+  const installedApp = installedAppObservation(inventory, app);
+  return { ...projected, ...(deliveryStatus ? { deliveryStatus } : {}),
+    ...(detectedBuild ? { detectedBuild } : {}), ...(installedApp ? { installedApp } : {}) };
 }

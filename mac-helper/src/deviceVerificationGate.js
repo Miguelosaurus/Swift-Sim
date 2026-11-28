@@ -17,6 +17,11 @@ import { dirname, join } from "node:path";
 export const DEFAULT_VERIFICATION_INTERVAL_MS = 15_000;
 const STALE_CLAIM_MS = 30_000;
 
+// Companion observes only its linked phone via the paired app library.
+export function installRequestUsesUnscopedInventory(request) {
+  return request?.headers?.["x-swift-sim-companion-install"] !== "1";
+}
+
 export function claimDeviceVerification(build, {
   now = Date.now(),
   minimumIntervalMs = DEFAULT_VERIFICATION_INTERVAL_MS,

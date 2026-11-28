@@ -16,6 +16,10 @@ import {
   MAX_DEVICE_BUILD_LOG_LINES,
   deviceAppIdentity,
 } from "../mac-helper/src/deviceBuildStore.js";
+import { DEVICE_BUILD_SQLITE_MIGRATIONS } from "../mac-helper/src/persistence/deviceBuildSqliteSchema.js";
+import { createSqliteDeviceBuildStore } from "../mac-helper/src/persistence/phase4DeviceBuildStore.js";
+import { SwiftSimSqliteDatabase } from "../mac-helper/src/persistence/swiftSimSqliteDatabase.js";
+import { installationVerificationCandidates } from "../mac-helper/src/http/deviceInstallationReconciliationCoordinator.js";
 
 function withStore(run) {
   const directory = mkdtempSync(join(tmpdir(), "swift-sim-store-test-"));
@@ -41,6 +45,37 @@ function completeBuild(store, name, bundleIdentifier, teamID, version, buildNumb
   return build;
 }
 
+test("SQLite preserves named Cloudflare delivery and renews its capability", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "swift-sim-private-delivery-test-"));
+  const database = new SwiftSimSqliteDatabase({
+    path: join(root, "state.sqlite"),
+    migrations: DEVICE_BUILD_SQLITE_MIGRATIONS,
+  });
+  t.after(() => {
+    database.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const store = createSqliteDeviceBuildStore({ database, legacyPath: join(root, "builds.json"), maintenance: false });
+  const build = store.create({ scheme: "Example", delivery: "managed-tunnel" });
+  assert.equal(store.get(build.id).delivery.provider, "cloudflare-managed-tunnel");
+  build.state = "ready";
+  build.remoteBaseUrl = "https://install-one.example.test";
+  build.expiresAt = new Date(Date.now() + 60_000).toISOString();
+  build.delivery.expiresAt = build.expiresAt;
+  store.save(build);
+  assert.equal(store.get(build.id).remoteBaseUrl, build.remoteBaseUrl);
+  const renewal = store.renewInstallLink(build.id);
+  assert.equal(renewal.delivery.mode, "managed-tunnel");
+  assert.equal(renewal.delivery.provider, "cloudflare-managed-tunnel");
+  assert.equal(renewal.remoteBaseUrl, "");
+  renewal.remoteBaseUrl = build.remoteBaseUrl;
+  renewal.expiresAt = new Date(Date.now() + 120_000).toISOString();
+  renewal.delivery.expiresAt = renewal.expiresAt;
+  store.save(renewal);
+  assert.notEqual(store.get(build.id).token, build.token);
+  assert.equal(store.get(build.id).capabilities[0].token, build.token);
+});
+
 test("device builds group under one stable app identity", () => withStore((store) => {
   completeBuild(store, "Example", "com.example.app", "TEAM123", "1.0", "1");
   completeBuild(store, "Example", "com.example.app", "TEAM123", "1.1", "2");
@@ -48,6 +83,15 @@ test("device builds group under one stable app identity", () => withStore((store
   assert.equal(apps.length, 1);
   assert.equal(apps[0].builds.length, 2);
   assert.equal(apps[0].bundleIdentifier, "com.example.app");
+}));
+
+test("Companion install requests preserve the request without authorizing a scan of other phones", () => withStore((store) => {
+  const build = completeBuild(store, "Example", "com.example.app", "TEAM123", "1.0", "1");
+  store.markInstallRequested(build.id);
+  assert.equal(installationVerificationCandidates(store.list(), Date.now).length, 1);
+  const requested = store.markInstallRequested(build.id, { verify: false });
+  assert.equal(requested.installation.state, "requested");
+  assert.equal(installationVerificationCandidates(store.list(), Date.now).length, 0);
 }));
 
 test("build numbers advance for repeated Swift Sim builds of the same app", () => withStore((store) => {

@@ -5,6 +5,64 @@ import UIKit
 @testable import SwiftSimCompanion
 
 final class InstallationStateTests: XCTestCase {
+    func testInventoryDeviceLinkIsScopedToThePairedMac() throws {
+        let selector = String(repeating: "a", count: 64)
+        let url = try XCTUnwrap(URL(string: "swift-sim://inventory-device?base=https%3A%2F%2Fpaired.example&device=\(selector)"))
+        let link = try XCTUnwrap(InventoryDeviceLink(url: url))
+        XCTAssertEqual(link.selector, selector)
+        XCTAssertTrue(link.matches(PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!)))
+        XCTAssertFalse(link.matches(PairedMac(token: "fixture", baseURL: URL(string: "https://another.example")!)))
+        let invalid = try XCTUnwrap(URL(string: "swift-sim://inventory-device?base=https%3A%2F%2Fpaired.example&device=guess"))
+        XCTAssertNil(InventoryDeviceLink(url: invalid))
+    }
+
+    @MainActor
+    func testSavedManagedBuildHasNoInstallActionWhileItsLinkIsPending() throws {
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        payload["delivery"] = ["mode": "managed-tunnel", "provider": "cloudflare-managed-tunnel", "expiresAt": ""]
+        payload["expiresAt"] = ""
+        payload["links"] = ["customScheme": "swift-sim://device-build/build-1?token=fixture", "universalLink": "", "installURL": ""]
+        let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: JSONSerialization.data(withJSONObject: payload))
+        let session = DeviceBuildSession(id: status.id, token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        let store = SessionStore()
+        store.currentDeviceBuild = session
+        store.deviceBuildStatus = status
+        XCTAssertTrue(status.isPreparingManagedLink)
+        XCTAssertEqual(ManagedBuild(session: session, status: status).libraryStatusText, "Preparing install link")
+        XCTAssertNil(store.currentBuildInstallURL())
+    }
+
+    func testFreshInventoryDisplaysActualVersionAndOverridesStaleReceipts() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let observedAt = ISO8601DateFormatter().string(from: now)
+        let installed = InstalledAppObservation(state: "installed", version: "2.1", build: "130", observedAt: observedAt)
+        XCTAssertTrue(installed.isFresh(at: now.addingTimeInterval(10)))
+        XCTAssertFalse(installed.isFresh(at: now.addingTimeInterval(61)))
+        XCTAssertEqual(installed.versionLabel, "Version 2.1 · Build 130")
+        XCTAssertEqual(installed.installationStatus(version: "2.0", build: "129", saved: .launchConfirmed), .differentVersion)
+        XCTAssertEqual(installed.installationStatus(version: "2.1", build: "130", saved: .unknown), .verified)
+        XCTAssertEqual(installed.installationStatus(version: "2.1", build: "131", saved: .requested), .requested)
+        let removed = InstalledAppObservation(state: "not-installed", version: nil, build: nil, observedAt: observedAt)
+        XCTAssertEqual(removed.installationStatus(version: "2.1", build: "130", saved: .verified), .notInstalled)
+    }
+
+    @MainActor
+    func testPairedLibraryDiscoversTheBuildBeforeItsInstallLinkExists() throws {
+        let mac = PairedMac(token: "pairing-token", baseURL: URL(string: "https://paired.example")!)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
+        func session(for link: String) throws -> DeviceBuildSession? {
+            payload["links"] = ["customScheme": link, "universalLink": "", "installURL": ""]
+            let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: JSONSerialization.data(withJSONObject: payload))
+            return SessionStore.pairedDeviceBuildSession(from: status, mac: mac)
+        }
+        let pending = "swift-sim://device-build/build-1?token=capability"
+        XCTAssertEqual(try session(for: pending)?.baseURL, mac.baseURL)
+        XCTAssertEqual(try session(for: pending)?.token, "capability")
+        let ready = pending + "&base=https%3A%2F%2Fdelivery.example"
+        XCTAssertEqual(try session(for: ready)?.baseURL, URL(string: "https://delivery.example"))
+        XCTAssertNil(try session(for: pending.replacingOccurrences(of: "build-1", with: "different-build")))
+    }
+
     func testStartingInstallPreservesBuildDetailsAndMarksRequest() throws {
         let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: Data(statusJSON.utf8))
         let requested = status.markingInstallRequested()
@@ -505,14 +563,6 @@ extension InstallationStateTests {
             currentRevision: 4,
             expectedRevision: 3
         ))
-    }
-
-    @MainActor
-    func testInstallVerificationRemainsActiveAcrossNegativeObservations() {
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("requested"))
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("not-installed"))
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("different-version"))
-        XCTAssertFalse(SessionStore.installationVerificationIsActive("verified"))
     }
 
     @MainActor

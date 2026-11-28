@@ -2,7 +2,8 @@
 
 Swift Sim groups builds by app. Each library row shows the app name, latest
 build and install status. Version numbers and earlier builds are on the app's
-page. Pull down to refresh app details and icons from your Mac.
+page. While Swift Sim is open, the library checks the paired Mac for new builds.
+Pull down to refresh app details and icons on demand.
 
 The app page groups the icon, app name, latest version, build and status in one
 panel. **Install update** and **Test with agent** are separate buttons inside it.
@@ -23,6 +24,17 @@ screen.
 [Optional Xcode integration](XCODE_BUILD_IMPORT.md) records signed Debug builds
 without copying their products. Installation needs exact device confirmation;
 compiler readiness is qualified separately. Disposable imported history is bounded.
+
+To see actual installed versions, copy this iPhone's device identifier from
+Xcode Device Hub and run `swift-sim link-inventory-device --device <identifier>`
+on the paired Mac. Open the link on that iPhone or paste it into Swift Sim, then
+confirm. Swift Sim reads
+only that exact phone, even when several iPhones are connected. When the
+phone cannot be matched or reached, the library shows its saved status.
+
+New builds on enrolled Macs use [managed Cloudflare install delivery](MANAGED_DELIVERY.md).
+Swift Sim retries preparing an unavailable install connection from the saved
+build. Unenrolled Macs use a temporary Cloudflare Quick Tunnel.
 
 ## Build cache retention
 

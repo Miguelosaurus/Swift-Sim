@@ -6,6 +6,7 @@ import { normalizeDeviceBuildTTLMinutes } from "./deviceBuildDefaults.js";
 import { runRequiredBuildValidation } from "./buildValidation.js";
 import { NodeAtomicFileStore } from "./infrastructure/nodeAtomicFileStore.js";
 import { launchBuildMatches, normalizedLaunchProof } from "./remoteLaunchVerification.js";
+import { MANAGED_DELIVERY_PROVIDER } from "./managedDeliveryProtocol.js";
 
 export const MAX_DEVICE_BUILD_LOG_LINES = 500;
 export const MAX_DEVICE_BUILD_LOG_BYTES = 64 * 1024;
@@ -51,7 +52,9 @@ export class DeviceBuildStore {
       remoteBaseUrl: input.remoteBaseUrl || "",
       delivery: {
         mode: input.delivery || (input.remoteBaseUrl ? "custom" : "quick-tunnel"),
-        provider: input.remoteBaseUrl ? "user-configured" : "cloudflare-quick-tunnel",
+        provider: input.remoteBaseUrl
+          ? "user-configured"
+          : input.delivery === "managed-tunnel" ? MANAGED_DELIVERY_PROVIDER : "cloudflare-quick-tunnel",
         expiresAt: "",
       },
       project: input.project || "",
@@ -136,17 +139,16 @@ export class DeviceBuildStore {
     return this.withTransaction((state) => state.builds.get(id));
   }
 
-  markInstallRequested(id) {
+  markInstallRequested(id, { verify = true } = {}) {
     return this.withTransaction((state) => {
       const build = state.builds.get(id);
       if (!build) return null;
       build.installation = normalizeInstallation(build.installation);
       build.installation.state = ["verified", "launch-confirmed"].includes(build.installation.state) ? build.installation.state : "requested";
-      build.installation.requestedAt = new Date().toISOString();
-      build.installation.verificationDeadlineAt = new Date(
-        Date.now() + 15 * 60 * 1000,
-      ).toISOString();
-      build.installation.updatedAt = new Date().toISOString();
+      const now = Date.now();
+      build.installation.requestedAt = new Date(now).toISOString();
+      build.installation.verificationDeadlineAt = new Date(now + (verify ? 15 * 60 * 1000 : 0)).toISOString();
+      build.installation.updatedAt = build.installation.requestedAt;
       touchBuild(build);
       return build;
     });
@@ -171,11 +173,9 @@ export class DeviceBuildStore {
       build.expiresAt = nextExpiresAt;
       if (build.delivery?.mode !== "custom") {
         build.remoteBaseUrl = "";
-        build.delivery = {
-          mode: "quick-tunnel",
-          provider: "cloudflare-quick-tunnel",
-          expiresAt: "",
-        };
+        build.delivery = build.delivery?.mode === "managed-tunnel"
+          ? { mode: "managed-tunnel", provider: MANAGED_DELIVERY_PROVIDER, expiresAt: "" }
+          : { mode: "quick-tunnel", provider: "cloudflare-quick-tunnel", expiresAt: "" };
       } else {
         build.delivery.expiresAt = nextExpiresAt;
       }
@@ -507,7 +507,7 @@ function finalizePendingRenewal(build) {
   const customReady =
     build.delivery?.mode === "custom" && build.delivery?.expiresAt === build.expiresAt;
   const quickTunnelReady =
-    build.delivery?.mode === "quick-tunnel" &&
+    ["quick-tunnel", "managed-tunnel"].includes(build.delivery?.mode) &&
     Boolean(build.remoteBaseUrl) &&
     Boolean(build.delivery?.expiresAt);
   if (!customReady && !quickTunnelReady) return;

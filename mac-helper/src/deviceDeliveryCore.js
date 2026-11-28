@@ -130,6 +130,12 @@ export function parseQuickTunnelUrl(output) {
   return normalized.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i)?.[0] || "";
 }
 
+export function quickTunnelFailure(output, fallback) {
+  return /\b(?:error(?: code)?\s*[:=]?\s*1015|429\s+too many requests)\b/i.test(output)
+    ? "Cloudflare rate-limited the temporary install link (HTTP 429 / error 1015). Try again later or use the Mac's private Tailscale connection."
+    : fallback;
+}
+
 function deliveryIsReusable(state, ttlMinutes) {
   if (state.status !== "ready" || !state.publicBaseUrl) return false;
   if (!deliveryProcessesAreOwned(state)) return false;

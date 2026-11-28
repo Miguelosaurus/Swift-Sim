@@ -2,6 +2,15 @@
 
 Notable changes to Swift Sim are recorded here. The project follows [Semantic Versioning](https://semver.org/) for tagged Homebrew releases.
 
+## Unreleased
+
+- Refresh the paired iPhone app library while Swift Sim is open so ready builds
+  appear without opening a link. Link the iPhone to its exact Xcode device
+  to show its current installed versions, including installs from Xcode.
+- Reuse a named Cloudflare Tunnel on enrolled Macs, keep each build's link
+  expiry independent, and retry delivery from the saved signed build. Report
+  Cloudflare rate limiting when a temporary Quick Tunnel cannot start.
+
 ## 0.6.12 - 2026-11-25
 
 - Scope Debug linker interposition to app objects so native dependencies can

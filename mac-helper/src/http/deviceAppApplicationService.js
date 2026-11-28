@@ -9,7 +9,8 @@
  *   listBuilds(): unknown[],
  *   projectBuild(build: unknown): unknown,
  *   listApps(options: { includeArchived: boolean }): unknown[],
- *   projectApp(app: unknown): unknown,
+ *   observeInstalledApps?(request: unknown, url: URL): Promise<unknown>,
+ *   projectApp(app: unknown, inventory?: unknown): unknown,
  *   getApp(appID: string): unknown,
  *   setAppArchived(appID: string, archived: boolean): unknown,
  *   findRebuild(options: Record<string, unknown>): unknown,
@@ -34,12 +35,15 @@ export function createDeviceAppApplicationService(dependencies) {
           return json(200, {
             builds: dependencies.listBuilds().slice(0, 20).map(dependencies.projectBuild),
           });
-        case "list-apps":
+        case "list-apps": {
+          const inventory = await dependencies.observeInstalledApps?.(input.request, input.url);
+          if (!dependencies.pairingTokenMatches(input.request, input.url)) return unauthorized();
           return json(200, {
             apps: dependencies
               .listApps({ includeArchived: input.url.searchParams.get("archived") === "true" })
-              .map(dependencies.projectApp),
+              .map((app) => dependencies.projectApp(app, inventory)),
           });
+        }
         case "get-app": {
           const app = dependencies.getApp(requiredAppID(input));
           return app ? json(200, dependencies.projectApp(app)) : notFound("Unknown app.");

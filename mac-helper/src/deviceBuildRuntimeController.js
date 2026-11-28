@@ -4,6 +4,11 @@ import { normalizeDeviceBuildTTLMinutes } from "./deviceBuildDefaults.js";
 import { runDeliveryCleanupSafely } from "./deliveryCleanupScheduler.js";
 import { trackDeviceBuildTask as trackRegisteredDeviceBuildTask } from "./deviceBuildTaskTracker.js";
 import { recordDeviceBuildFailure } from "./buildFailure.js";
+import {
+  MANAGED_DELIVERY_PROVIDER,
+  MANAGED_DELIVERY_RETRY,
+  MANAGED_DELIVERY_UNAVAILABLE,
+} from "./managedDeliveryProtocol.js";
 export const NOTIFICATION_UNAVAILABLE = Object.freeze({
   code: "NOTIFICATION_UNAVAILABLE",
   message:
@@ -47,12 +52,12 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   expiresAt?: string,
  *   logs?: string[],
  *   app?: unknown,
- *   artifacts?: unknown,
+ *   artifacts?: { ipaPath?: string },
  *   notification?: typeof NOTIFICATION_UNAVAILABLE,
  * }} BuildRecord */
 /** @typedef {{ afterTerminalBuild(build: BuildRecord): unknown }} ArtifactRetentionLike */
 /** @typedef {{ id: string, generation: string, referenceID: string, nextAttemptAt?: string, createdAt?: string }} DeliveryCleanupJob */
-/** @typedef {{ generation?: string, provider?: string, publicBaseUrl?: string, expiresAt?: string, references?: string[] }} DeliveryStatus */
+/** @typedef {{ generation?: string, provider?: string, status?: string, publicBaseUrl?: string, expiresAt?: string, references?: string[] }} DeliveryStatus */
 /** @typedef {{ generation?: string, provider?: string, publicBaseUrl: string, expiresAt?: string }} DeliveryResult */
 /** @typedef {{
  *   create(input: Record<string, unknown>): BuildRecord,
@@ -66,7 +71,10 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   failDeliveryReferenceCleanupJob(jobID: string, error: unknown): unknown,
  * }} DeviceBuildStoreLike */
 /** @typedef {{
- *   ensure(input: { ttlMinutes: number, cancelPath: string, referenceID: string }): Promise<DeliveryResult>,
+ *   ensure(input: { ttlMinutes: number, cancelPath: string, referenceID: string, managed?: boolean, keepUntil?: string, background?: boolean }): Promise<DeliveryResult>,
+ *   managedDeliveryEnabled?(): boolean,
+ *   managedRecoveryAllowed?(): boolean,
+ *   canServeManagedLink?(baseURL: string): boolean | Promise<boolean>,
  *   stopGeneration(generation: string, options: { referenceID: string }): boolean,
  *   statuses(): DeliveryStatus[],
  * }} DeviceDeliveryLike */
@@ -107,9 +115,12 @@ export function createDeviceBuildRuntimeController(dependencies) {
   /** @type {Map<string, BuildRecord>} */
   const pendingTerminalBuilds = new Map();
   let deliveryCleanupRunning = false;
+  let nextManagedDeliveryAttemptAt = 0;
+  let managedDeliveryReconciling = false;
 
   return Object.freeze({
     createBuild,
+    defaultDeliveryMode,
     prepareDelivery,
     runCliBuild,
     resumeCliBuild,
@@ -125,6 +136,9 @@ export function createDeviceBuildRuntimeController(dependencies) {
     cancelBuild,
   });
 
+  function defaultDeliveryMode() {
+    return dependencies.delivery.managedDeliveryEnabled?.() ? "managed-tunnel" : "quick-tunnel";
+  }
   /** @param {BuildRecord} build @param {string} reason */
   function cancelBuild(build, reason) {
     return dependencies.requestCancellation(build, reason);
@@ -133,12 +147,20 @@ export function createDeviceBuildRuntimeController(dependencies) {
   /** @param {Record<string, unknown>} values */
   async function createBuild(values) {
     const remoteBaseUrl = values["remote-base-url"] || "";
-    const delivery = values.delivery || (remoteBaseUrl ? "custom" : "quick-tunnel");
-    if (delivery !== "custom" && delivery !== "quick-tunnel") {
-      throw new Error("Device delivery must be custom or quick-tunnel.");
+    const delivery = values.delivery || (remoteBaseUrl ? "custom" : defaultDeliveryMode());
+    if (delivery !== "custom" && delivery !== "quick-tunnel" && delivery !== "managed-tunnel") {
+      throw new Error("Device delivery must be custom, quick-tunnel, or managed-tunnel.");
     }
     if (delivery === "custom" && !remoteBaseUrl) {
       throw new Error("Custom device delivery requires --remote-base-url.");
+    }
+    if (
+      delivery === "managed-tunnel" &&
+      (remoteBaseUrl || !dependencies.delivery.managedDeliveryEnabled?.())
+    ) {
+      throw new Error(
+        "Managed Cloudflare delivery requires a Swift Sim enrollment and uses its assigned URL.",
+      );
     }
     const build = dependencies.store.create({
       project: values.project || "",
@@ -157,14 +179,15 @@ export function createDeviceBuildRuntimeController(dependencies) {
     return build;
   }
 
-  /** @param {BuildRecord} build @param {{ markBuildFailed?: boolean }} [options] */
-  async function prepareDelivery(build, { markBuildFailed = true } = {}) {
+  /** @param {BuildRecord} build @param {{ markBuildFailed?: boolean, background?: boolean }} [options] */
+  async function prepareDelivery(build, { markBuildFailed = true, background = false } = {}) {
     let startedGeneration = "";
     let deliveryReferenceID = "";
     try {
       ensureBuildNotCancelled(build);
       const ttlMinutes = normalizeDeviceBuildTTLMinutes(build.installTTLMinutes);
-      if (build.remoteBaseUrl || build.delivery?.mode === "custom") {
+      const managed = build.delivery?.mode === "managed-tunnel";
+      if (!managed && (build.remoteBaseUrl || build.delivery?.mode === "custom")) {
         build.expiresAt = dependencies.capabilityExpiresAt({
           ttlMinutes,
           deliveryExpiresAt: "",
@@ -188,6 +211,7 @@ export function createDeviceBuildRuntimeController(dependencies) {
         ttlMinutes,
         cancelPath: build.control?.cancelPath || "",
         referenceID: deliveryReferenceID,
+        ...(managed ? { managed, background } : {}),
       });
       startedGeneration = delivery.generation || "";
       ensureBuildNotCancelled(build);
@@ -198,14 +222,18 @@ export function createDeviceBuildRuntimeController(dependencies) {
       });
       build.remoteBaseUrl = delivery.publicBaseUrl;
       build.delivery = {
-        mode: "quick-tunnel",
-        provider: delivery.provider,
+        mode: managed ? "managed-tunnel" : "quick-tunnel",
+        provider: managed ? MANAGED_DELIVERY_PROVIDER : delivery.provider,
         expiresAt: delivery.expiresAt,
         generation: delivery.generation || "",
         referenceID: deliveryReferenceID,
       };
       build.state = "ready";
-      buildLogs(build).push("Temporary HTTPS install link is ready. Tailscale is not required.");
+      buildLogs(build).push(
+        managed
+          ? "Managed Cloudflare install link is ready."
+          : "Temporary HTTPS install link is ready. Tailscale is not required.",
+      );
       dependencies.store.save(build);
       return build;
     } catch (error) {
@@ -217,6 +245,16 @@ export function createDeviceBuildRuntimeController(dependencies) {
         } catch {}
       }
       if (hasErrorCode(error, "SWIFT_SIM_BUILD_CANCELLED")) throw error;
+      if (hasErrorCode(error, MANAGED_DELIVERY_UNAVAILABLE)) {
+        deferManagedDelivery(error);
+        if (markBuildFailed && !build.pendingRenewal) {
+          saveManagedDeliveryPending(
+            build,
+            error instanceof Error ? error.message : MANAGED_DELIVERY_RETRY,
+          );
+          return build;
+        }
+      }
       if (markBuildFailed) build.state = "failed";
       buildLogs(build).push(error instanceof Error ? error.message : String(error));
       try {
@@ -298,6 +336,15 @@ export function createDeviceBuildRuntimeController(dependencies) {
     for (const build of dependencies.store
       .list()
       .filter((candidate) => ACTIVE_BUILD_STATES.has(candidate.state))) {
+      if (
+        build.state === "delivering" &&
+        build.delivery?.mode === "managed-tunnel" &&
+        build.artifacts?.ipaPath &&
+        dependencies.pathExists(build.artifacts.ipaPath)
+      ) {
+        saveManagedDeliveryPending(build);
+        continue;
+      }
       dependencies.requestCancellation(build, "Recovering an interrupted Swift Sim helper run.");
       const terminated = await dependencies.terminateRecordedWorker(build);
       for (const delivery of dependencies.delivery.statuses()) {
@@ -353,7 +400,79 @@ export function createDeviceBuildRuntimeController(dependencies) {
   }
 
   function scheduleDeliveryCleanup() {
-    return runDeliveryCleanupSafely(() => drainDeliveryReferences());
+    return runDeliveryCleanupSafely(async () => {
+      await drainDeliveryReferences();
+      await reconcileManagedDelivery();
+    });
+  }
+
+  /** @param {unknown} error */
+  function deferManagedDelivery(error) {
+    const retryAfter = Number(/** @type {{ retryAfter?: number }} */ (error)?.retryAfter);
+    nextManagedDeliveryAttemptAt =
+      dependencies.clock.now().getTime() +
+      (Number.isFinite(retryAfter) ? Math.max(1, retryAfter) : 30) * 1000;
+  }
+
+  /** @param {BuildRecord} build */
+  function saveManagedDeliveryPending(build, message = MANAGED_DELIVERY_RETRY) {
+    build.state = "ready";
+    if (buildLogs(build).at(-1) !== message) buildLogs(build).push(message);
+    dependencies.store.save(build);
+  }
+
+  async function reconcileManagedDelivery() {
+    if (
+      managedDeliveryReconciling ||
+      !dependencies.delivery.managedDeliveryEnabled?.() ||
+      dependencies.delivery.managedRecoveryAllowed?.() === false
+    )
+      return;
+    const now = dependencies.clock.now().getTime();
+    if (now < nextManagedDeliveryAttemptAt) return;
+    const builds = dependencies.store
+      .list()
+      .filter(
+        (build) =>
+          build.state === "ready" &&
+          build.delivery?.mode === "managed-tunnel" &&
+          build.artifacts?.ipaPath &&
+          dependencies.pathExists(build.artifacts.ipaPath),
+      );
+    const current = builds
+      .filter((build) => Date.parse(build.expiresAt || "") > now)
+      .sort((a, b) => Date.parse(b.expiresAt || "") - Date.parse(a.expiresAt || ""))[0];
+    managedDeliveryReconciling = true;
+    try {
+      if (
+        current &&
+        typeof current.remoteBaseUrl === "string" &&
+        !(await dependencies.delivery.canServeManagedLink?.(current.remoteBaseUrl))
+      ) {
+        const connected = await dependencies.delivery.ensure({
+          managed: true,
+          ttlMinutes: normalizeDeviceBuildTTLMinutes(current.installTTLMinutes),
+          cancelPath: "",
+          referenceID: "managed-recovery",
+          keepUntil: current.expiresAt || "",
+          background: true,
+        });
+        if (connected.publicBaseUrl !== current.remoteBaseUrl)
+          throw new Error("Managed delivery hostname changed.");
+      }
+      const pending = builds.find(
+        (build) =>
+          !build.remoteBaseUrl && !build.pendingRenewal && !activeTasks.has(`build:${build.id}`),
+      );
+      if (pending) {
+        const ready = await prepareDelivery(pending, { background: true });
+        if (ready.remoteBaseUrl) await dependencies.announceReadyBuild(ready.id);
+      }
+    } catch (error) {
+      deferManagedDelivery(error);
+    } finally {
+      managedDeliveryReconciling = false;
+    }
   }
 
   /** @param {BuildRecord} build @param {{ resume?: boolean }} [options] */
@@ -376,12 +495,20 @@ export function createDeviceBuildRuntimeController(dependencies) {
         });
       }
       build.state = "delivering";
-      buildLogs(build).push("Creating temporary install link.");
+      buildLogs(build).push("Preparing install link.");
       dependencies.store.save(build);
       const readyBuild = await prepareDelivery(build);
+      await retainTerminalBuild(readyBuild);
+      if (readyBuild.delivery?.mode === "managed-tunnel" && !readyBuild.remoteBaseUrl) {
+        // Wake the normal helper for a standalone CLI run. The activity
+        // projection only sends a ready alert after the install URL exists.
+        try {
+          await dependencies.announceReadyBuild(readyBuild.id);
+        } catch {}
+        return readyBuild;
+      }
       buildLogs(readyBuild).push("Install link is ready.");
       dependencies.store.save(readyBuild);
-      await retainTerminalBuild(readyBuild);
       try {
         await dependencies.announceReadyBuild(readyBuild.id);
         delete readyBuild.notification;
