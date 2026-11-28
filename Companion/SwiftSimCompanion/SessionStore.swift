@@ -111,6 +111,7 @@ final class SessionStore: ObservableObject {
             pairedMac = initialPairedMac
         } else {
             loadPairedMac()
+            Task { await refreshHelperStatus() }
         }
         self.activity.onOpenEvent = { [weak self] event in await self?.openActivityEvent(event) }
         self.activity.onActivePoll = { [weak self] in await self?.syncManagedAppsFromMac() }
@@ -118,7 +119,6 @@ final class SessionStore: ObservableObject {
             let kind: LibraryActionNotice.Kind = event.isAttention ? .error : event.kind == "queued" ? .information : .success
             self?.showLibraryAction(event.isAttention ? "\(event.targetAppName ?? "Your app") needs attention. Ask your agent to check this update." : event.message.isEmpty ? event.title : "\(event.title). \(event.message)", kind: kind, dismissAfter: 7, supportIssue: event.isAttention ? event.supportIssue : nil)
         }
-        if initialPairedMac == nil { Task { await refreshHelperStatus() } }
     }
 
     @discardableResult
@@ -140,14 +140,9 @@ final class SessionStore: ObservableObject {
         }
 
         if let build = DeviceBuildSession(url: url) {
-            invalidateInstallHandoff()
-            deviceBuildViewRevision &+= 1
-            currentDeviceBuild = build
+            closeCurrentBuild()
             currentSession = nil
-            deviceBuildStatus = nil
-            deviceBuildLoadError = nil
-            deviceBuildActionMessage = nil
-            isStartingInstallation = false
+            currentDeviceBuild = build
             if !managedApps.contains(where: { app in app.builds.contains(where: { $0.id == build.id }) }) {
                 upsertManagedBuild(ManagedBuild(pending: build))
             }
@@ -156,13 +151,8 @@ final class SessionStore: ObservableObject {
         }
 
         guard let session = SimulatorSession(url: url) else { return false }
-        invalidateInstallHandoff()
-        deviceBuildViewRevision &+= 1
+        closeCurrentBuild()
         currentSession = session
-        currentDeviceBuild = nil
-        deviceBuildStatus = nil
-        deviceBuildLoadError = nil
-        deviceBuildLogs = []
         activeTransport = nil
         simulatorCheck = .checking("Checking this Simulator preview")
         upsertRecentSession(RecentSession(session: session, displayName: nil))
@@ -307,13 +297,8 @@ final class SessionStore: ObservableObject {
     }
 
     func reopen(_ recent: RecentSession) {
-        invalidateInstallHandoff()
-        deviceBuildViewRevision &+= 1
+        closeCurrentBuild()
         currentSession = recent.session
-        currentDeviceBuild = nil
-        deviceBuildStatus = nil
-        deviceBuildLoadError = nil
-        deviceBuildLogs = []
         activeTransport = nil
         simulatorCheck = .checking("Checking (recent.displayName)")
         upsertRecentSession(recent.touch())
@@ -323,40 +308,30 @@ final class SessionStore: ObservableObject {
     private func openActivityEvent(_ event: ActivityEvent) async {
         guard let expectedMac = pairedMac else { return }
         let revision = pairingRevision
-        if event.kind == "build-ready", let buildID = event.buildId {
-            // Retire the previous detail before awaiting the new build. A
-            // foreground refresh or installer callback for it can still finish.
-            closeCurrentSession()
-            let viewRevision = deviceBuildViewRevision
-            let status = try? await activity.buildStatus(id: buildID, from: expectedMac)
-            guard !Task.isCancelled,
-                  Self.pairingResponseIsCurrent(current: pairedMac, expected: expectedMac, currentRevision: pairingRevision, expectedRevision: revision),
-                  Self.revisionIsCurrent(current: deviceBuildViewRevision, expected: viewRevision) else { return }
-            guard let status, let session = Self.pairedDeviceBuildSession(from: status, mac: expectedMac) else {
-                activity.selectedEvent = event
-                activity.isPresented = true
-                showLibraryAction("This build couldn't be opened from the connected Mac.", kind: .information)
-                return
-            }
-            isMacSettingsPresented = false
-            presentBuild(ManagedBuild(session: session, status: status), status: status)
-            return
-        }
-
+        let buildID = event.kind == "build-ready" ? event.buildId : nil
+        // Fence the previous detail's refresh and installer callback before fetching the tapped build.
+        if buildID != nil { closeCurrentSession() }
         let viewRevision = deviceBuildViewRevision
-        await refreshHelperStatus()
-        guard Self.pairingResponseIsCurrent(current: pairedMac, expected: expectedMac, currentRevision: pairingRevision, expectedRevision: revision),
+        var status: DeviceBuildStatus?
+        if let buildID {
+            status = try? await activity.buildStatus(id: buildID, from: expectedMac)
+        } else {
+            await refreshHelperStatus()
+        }
+        guard !Task.isCancelled,
+              Self.pairingResponseIsCurrent(current: pairedMac, expected: expectedMac, currentRevision: pairingRevision, expectedRevision: revision),
               Self.revisionIsCurrent(current: deviceBuildViewRevision, expected: viewRevision) else { return }
-        guard let app = Self.activityApp(for: event, in: managedApps, ownerPairingID: expectedMac.id) else {
+        if let status, let session = Self.pairedDeviceBuildSession(from: status, mac: expectedMac) {
+            isMacSettingsPresented = false
+            reopen(ManagedBuild(session: session, status: status), status: status)
+        } else if buildID == nil, let app = Self.activityApp(for: event, in: managedApps, ownerPairingID: expectedMac.id) {
+            isMacSettingsPresented = false
+            openManagedApp(app)
+        } else {
             activity.isPresented = true
             activity.selectedEvent = event
-            showLibraryAction("This app is no longer available from the connected Mac.", kind: .information)
-            return
+            showLibraryAction("This update couldn't be opened from the connected Mac.", kind: .information)
         }
-        activity.selectedEvent = nil
-        activity.isPresented = false
-        isMacSettingsPresented = false
-        openManagedApp(app)
     }
 
     static func activityApp(for event: ActivityEvent, in apps: [ManagedApp], ownerPairingID: String) -> ManagedApp? {
@@ -374,29 +349,19 @@ final class SessionStore: ObservableObject {
     }
 
     func closeCurrentSession() {
-        invalidateInstallHandoff()
-        deviceBuildViewRevision &+= 1
+        closeCurrentBuild()
         currentSession = nil
-        currentDeviceBuild = nil
         isConnected = false
         activeTransport = nil
         logs = []
-        deviceBuildStatus = nil
-        deviceBuildLoadError = nil
-        deviceBuildLogs = []
         selectedManagedAppID = nil
     }
 
     func openManagedApp(_ app: ManagedApp) {
-        invalidateInstallHandoff()
-        deviceBuildViewRevision &+= 1
+        closeCurrentBuild()
         selectedManagedAppID = app.id
         currentSession = nil
-        currentDeviceBuild = nil
         buildCurrentSourceMessage = nil
-        deviceBuildStatus = nil
-        deviceBuildLoadError = nil
-        deviceBuildLogs = []
         touchManagedApp(app.id)
     }
 
@@ -404,22 +369,14 @@ final class SessionStore: ObservableObject {
         selectedManagedAppID = nil
     }
 
-    func reopen(_ build: ManagedBuild) {
-        presentBuild(build, status: DeviceBuildStatus(cached: build))
-        Task { await refreshAppState() }
-    }
-
-    private func presentBuild(_ build: ManagedBuild, status: DeviceBuildStatus) {
-        invalidateInstallHandoff()
-        deviceBuildViewRevision &+= 1
+    func reopen(_ build: ManagedBuild, status: DeviceBuildStatus? = nil) {
+        closeCurrentBuild()
         selectedManagedAppID = build.appID
-        currentDeviceBuild = build.session
         currentSession = nil
-        deviceBuildStatus = status
-        deviceBuildLoadError = nil
-        deviceBuildLogs = []
-        deviceBuildActionMessage = nil
+        deviceBuildStatus = status ?? DeviceBuildStatus(cached: build)
+        currentDeviceBuild = build.session
         touchManagedApp(build.appID)
+        if status == nil { Task { await refreshAppState() } }
     }
 
     func closeCurrentBuild() {
@@ -430,7 +387,6 @@ final class SessionStore: ObservableObject {
         deviceBuildLoadError = nil
         deviceBuildLogs = []
         deviceBuildActionMessage = nil
-        isStartingInstallation = false
     }
 
     func refresh() async {
