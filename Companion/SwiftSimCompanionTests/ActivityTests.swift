@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import UserNotifications
 @testable import SwiftSimCompanion
@@ -210,6 +211,65 @@ final class ActivityTests: XCTestCase {
         await center.refresh()
         for _ in 0..<5 { await Task.yield() }
         XCTAssertEqual(opened, ["build-one"])
+        XCTAssertNil(notifications.pendingTap)
+    }
+
+    @MainActor
+    func testReadyBuildNotificationReplacesAnExpiredRequestedBuildWithTheExactBuild() async throws {
+        let (defaults, name) = defaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let notifications = CompanionNotifications(defaults: defaults)
+        let mac = PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        var expiredEvent = event("old-event", sequence: 1, buildID: "build-130", kind: "queued")
+        expiredEvent["state"] = "expired"
+        let readyEvent = event("new-event", sequence: 2, buildID: "build-133")
+
+        func statusData(build: String, expiresAt: String, installation: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "id": "build-\(build)", "state": "ready", "preserveData": true,
+                "createdAt": "2026-11-28T00:00:00Z", "updatedAt": "2026-11-28T00:00:00Z", "expiresAt": expiresAt,
+                "app": ["identity": "app-1", "name": "Example", "bundleIdentifier": "com.example.app",
+                        "version": "1.0", "build": build, "teamID": "TEAM123"],
+                "signing": ["method": "development", "deviceInstallable": true,
+                            "updateSafe": "same-bundle-update", "warnings": []],
+                "installation": ["state": installation, "requestedAt": "", "verifiedAt": "", "devices": []],
+                "links": ["customScheme": "swift-sim://device-build/build-\(build)?token=build-token&base=https%3A%2F%2Fdelivery.example",
+                          "universalLink": "", "installURL": ""],
+            ])
+        }
+
+        let center = ActivityCenter(defaults: defaults, notifications: notifications, transport: { request in
+            switch request.url?.path {
+            case "/api/activity":
+                return (try self.feed([expiredEvent, readyEvent]), self.response(request))
+            case "/api/device-builds/build-133":
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                return (try statusData(build: "133", expiresAt: "2099-11-28T02:00:00Z", installation: "unknown"), self.response(request))
+            default:
+                XCTFail("Unexpected request path: \(request.url?.path ?? "")")
+                throw URLError(.unsupportedURL)
+            }
+        })
+        let store = SessionStore(activity: center, initialPairedMac: mac)
+        center.connect(to: mac)
+        store.currentDeviceBuild = DeviceBuildSession(id: "build-130", token: "old-token", baseURL: mac.baseURL)
+        store.deviceBuildStatus = try JSONDecoder().decode(DeviceBuildStatus.self, from:
+            statusData(build: "130", expiresAt: "2020-11-28T02:00:00Z", installation: "requested"))
+        XCTAssertEqual(store.currentBuildInstallationState, .requested)
+        XCTAssertNil(store.currentBuildInstallURL())
+
+        let opened = expectation(description: "Build 133 presented")
+        let observation = store.$currentDeviceBuild.sink { if $0?.id == "build-133" { opened.fulfill() } }
+        defer { observation.cancel() }
+        notifications.received(try XCTUnwrap(ActivityPushTarget(userInfo: [
+            "eventId": "new-event", "macID": "installation-one", "buildId": "build-130",
+        ])), foreground: false)
+        await fulfillment(of: [opened], timeout: 2)
+        XCTAssertEqual(store.deviceBuildStatus?.app.build, "133")
+        XCTAssertEqual(store.currentBuildInstallationState, .unknown)
+        XCTAssertNotNil(store.currentBuildInstallURL())
+        XCTAssertFalse(store.isStartingInstallation)
         XCTAssertNil(notifications.pendingTap)
     }
 

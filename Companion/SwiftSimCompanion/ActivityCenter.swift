@@ -364,7 +364,21 @@ final class ActivityCenter: ObservableObject {
         } catch {
             guard isCurrent(mac, expected) else { return }
             errorMessage = "Activity couldn’t refresh. Keep the Mac awake and check your private connection."
+            if notifications.pendingTap != nil {
+                selectedEvent = nil
+                isPresented = true
+            }
         }
+    }
+
+    func buildStatus(id: String, from expectedMac: PairedMac) async throws -> DeviceBuildStatus {
+        let expected = generation
+        guard isCurrent(expectedMac, expected) else { throw URLError(.userAuthenticationRequired) }
+        let data = try await request(url: expectedMac.baseURL.appending(path: "api/device-builds/\(id)"),
+                                     method: "GET", body: nil, mac: expectedMac, timeout: 8)
+        let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: data)
+        guard isCurrent(expectedMac, expected), status.id == id else { throw URLError(.badServerResponse) }
+        return status
     }
 
     func deliveryStatus(for app: ManagedApp) -> AppDeliveryPresentation? {
