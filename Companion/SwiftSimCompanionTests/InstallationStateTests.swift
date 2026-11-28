@@ -5,6 +5,17 @@ import UIKit
 @testable import SwiftSimCompanion
 
 final class InstallationStateTests: XCTestCase {
+    func testInventoryDeviceLinkIsScopedToThePairedMac() throws {
+        let selector = String(repeating: "a", count: 64)
+        let url = try XCTUnwrap(URL(string: "swift-sim://inventory-device?base=https%3A%2F%2Fpaired.example&device=\(selector)"))
+        let link = try XCTUnwrap(InventoryDeviceLink(url: url))
+        XCTAssertEqual(link.selector, selector)
+        XCTAssertTrue(link.matches(PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!)))
+        XCTAssertFalse(link.matches(PairedMac(token: "fixture", baseURL: URL(string: "https://another.example")!)))
+        let invalid = try XCTUnwrap(URL(string: "swift-sim://inventory-device?base=https%3A%2F%2Fpaired.example&device=guess"))
+        XCTAssertNil(InventoryDeviceLink(url: invalid))
+    }
+
     @MainActor
     func testSavedManagedBuildHasNoInstallActionWhileItsLinkIsPending() throws {
         var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(statusJSON.utf8)) as? [String: Any])
@@ -552,14 +563,6 @@ extension InstallationStateTests {
             currentRevision: 4,
             expectedRevision: 3
         ))
-    }
-
-    @MainActor
-    func testInstallVerificationRemainsActiveAcrossNegativeObservations() {
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("requested"))
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("not-installed"))
-        XCTAssertTrue(SessionStore.installationVerificationIsActive("different-version"))
-        XCTAssertFalse(SessionStore.installationVerificationIsActive("verified"))
     }
 
     @MainActor

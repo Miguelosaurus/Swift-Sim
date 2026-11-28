@@ -9,7 +9,7 @@
  *   listBuilds(): unknown[],
  *   projectBuild(build: unknown): unknown,
  *   listApps(options: { includeArchived: boolean }): unknown[],
- *   observeInstalledApps?(): Promise<unknown>,
+ *   observeInstalledApps?(request: unknown, url: URL): Promise<unknown>,
  *   projectApp(app: unknown, inventory?: unknown): unknown,
  *   getApp(appID: string): unknown,
  *   setAppArchived(appID: string, archived: boolean): unknown,
@@ -36,7 +36,7 @@ export function createDeviceAppApplicationService(dependencies) {
             builds: dependencies.listBuilds().slice(0, 20).map(dependencies.projectBuild),
           });
         case "list-apps": {
-          const inventory = await dependencies.observeInstalledApps?.();
+          const inventory = await dependencies.observeInstalledApps?.(input.request, input.url);
           if (!dependencies.pairingTokenMatches(input.request, input.url)) return unauthorized();
           return json(200, {
             apps: dependencies

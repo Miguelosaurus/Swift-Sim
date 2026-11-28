@@ -162,6 +162,33 @@ test("a later build extends the same connector without lengthening previously is
   assert.deepEqual(reconnect.references, ["build-1", "build-2"]);
 });
 
+test("a fresh invitation replaces an expired one without discarding the installation credential", async t => {
+  const root = temp(t);
+  const invitation = join(root, "invite");
+  const enrollment = join(root, "enrollment");
+  const brokerURL = "https://broker.example.test";
+  const writeInvitation = token => writeFileSync(invitation, JSON.stringify({
+    brokerURL, enrollmentToken: token,
+  }), { mode: 0o600 });
+  const saved = () => new NodeAtomicFileStore().readPrivateJSONSync(enrollment);
+  writeInvitation(FIRST);
+  assert.equal(importManagedDeliveryEnrollment(invitation, enrollment), true);
+  const originalCredential = saved().installationCredential;
+  await assert.rejects(connectManagedDelivery(enrollment, {
+    fetchImpl: async () => new Response(null, { status: 401 }),
+  }), /Import a fresh managed delivery invitation/);
+  writeInvitation(OTHER);
+  assert.equal(importManagedDeliveryEnrollment(invitation, enrollment), true);
+  assert.equal(saved().installationCredential, originalCredential);
+  assert.equal(saved().enrollmentToken, OTHER);
+  await connectManagedDelivery(enrollment, {
+    fetchImpl: async () => Response.json({ baseURL: "https://install-one.example.test", tunnelID: TUNNEL, connectorToken: TOKEN }),
+  });
+  writeInvitation(FIRST);
+  assert.equal(importManagedDeliveryEnrollment(invitation, enrollment), false);
+  assert.equal(saved().connection.tunnelID, TUNNEL);
+});
+
 test("a named connector proves the install route and is shared by successive builds", { timeout: 20_000 }, async t => {
   const root = temp(t);
   const enrollment = join(root, "enrollment.json");

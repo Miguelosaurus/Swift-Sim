@@ -248,7 +248,10 @@ export function createDeviceBuildRuntimeController(dependencies) {
       if (hasErrorCode(error, MANAGED_DELIVERY_UNAVAILABLE)) {
         deferManagedDelivery(error);
         if (markBuildFailed && !build.pendingRenewal) {
-          saveManagedDeliveryPending(build);
+          saveManagedDeliveryPending(
+            build,
+            error instanceof Error ? error.message : MANAGED_DELIVERY_RETRY,
+          );
           return build;
         }
       }
@@ -412,10 +415,9 @@ export function createDeviceBuildRuntimeController(dependencies) {
   }
 
   /** @param {BuildRecord} build */
-  function saveManagedDeliveryPending(build) {
+  function saveManagedDeliveryPending(build, message = MANAGED_DELIVERY_RETRY) {
     build.state = "ready";
-    if (buildLogs(build).at(-1) !== MANAGED_DELIVERY_RETRY)
-      buildLogs(build).push(MANAGED_DELIVERY_RETRY);
+    if (buildLogs(build).at(-1) !== message) buildLogs(build).push(message);
     dependencies.store.save(build);
   }
 

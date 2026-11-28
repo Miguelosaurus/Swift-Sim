@@ -13,6 +13,8 @@ The app handles the following data only to provide its core functionality:
 - recent session names and connection metadata
 - simulator video frames, controls, and logs exchanged directly with the user's Mac
 - opaque device-build tokens, app-grouped build history, archive state, and install-request status
+- an optional pairing-scoped iPhone selector for installed-version checks. The
+  Xcode device identifier stays on the Mac.
 - friendly device name and installed version/build when the user runs connected-device verification
 
 The app stores pairing information and recent sessions locally on the iPhone. Simulator frames and logs are displayed in the app and are not uploaded to SEA & SEA LLC.

@@ -43,9 +43,25 @@ export function importManagedDeliveryEnrollment(source, target = managedDelivery
     );
     return true;
   } catch (error) {
-    if (error?.code === "EEXIST" && files.readPrivateJSONSync(target).brokerURL === brokerURL)
+    if (error?.code !== "EEXIST") throw error;
+    const existing = files.readPrivateJSONSync(target);
+    if (existing.brokerURL !== brokerURL) throw error;
+    if (
+      managedConnection(existing.connection) ||
+      existing.enrollmentToken === invitation.enrollmentToken
+    )
       return false;
-    throw error;
+    // The broker may have claimed the first invitation even if provisioning
+    // failed before this Mac could save its connector credentials.
+    files.writeJSONSync(
+      target,
+      {
+        ...existing,
+        enrollmentToken: invitation.enrollmentToken,
+      },
+      { mode: 0o600, createParentMode: 0o700, replace: true, syncDirectory: true },
+    );
+    return true;
   }
 }
 
@@ -79,7 +95,7 @@ export async function connectManagedDelivery(
       }),
     });
     if (response.status === 401 || response.status === 403)
-      throw managedDeliveryError({ permanent: true });
+      throw managedDeliveryError({ permanent: true, enrollmentRequired: !cached });
     if (!response.ok)
       throw managedDeliveryError({
         retryAfter: retryAfterSeconds(response.headers.get("retry-after")),
@@ -121,10 +137,20 @@ function managedConnection(payload) {
   return { baseURL, tunnelID: payload.tunnelID, connectorToken: payload.connectorToken };
 }
 
-export function managedDeliveryError({ retryAfter = 30, permanent = false } = {}) {
-  return Object.assign(new Error(MANAGED_DELIVERY_RETRY), {
+export function managedDeliveryError({
+  retryAfter = 30,
+  permanent = false,
+  enrollmentRequired = false,
+} = {}) {
+  const message = enrollmentRequired
+    ? "The build is saved. Import a fresh managed delivery invitation with swift-sim setup --delivery-enrollment-file."
+    : permanent
+      ? "The build is saved. Ask the operator to restore this Mac's managed delivery enrollment."
+      : MANAGED_DELIVERY_RETRY;
+  return Object.assign(new Error(message), {
     code: MANAGED_DELIVERY_UNAVAILABLE,
     retryAfter,
     permanent,
+    enrollmentRequired,
   });
 }

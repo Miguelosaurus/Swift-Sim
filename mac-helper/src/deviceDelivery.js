@@ -145,7 +145,11 @@ export class DeviceDeliveryAdapter extends DeviceDeliveryAdapterCore {
             continue;
           }
           if (state.status === "failed" || state.status === "failed-shutdown") {
-            if (managed) throw managedDeliveryError({ retryAfter: state.retryAfter });
+            if (managed) throw managedDeliveryError({
+              retryAfter: state.retryAfter,
+              permanent: state.permanent === true,
+              enrollmentRequired: state.enrollmentRequired === true,
+            });
             throw new DeviceDeliveryError(state.error || `Temporary delivery tunnel failed. Log: ${generationLogPath}`);
           }
           if (childExited) {

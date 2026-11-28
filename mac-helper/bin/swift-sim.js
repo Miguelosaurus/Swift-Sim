@@ -52,6 +52,7 @@ async function main() {
   if (["version", "-v", "--version"].includes(command)) return console.log(packageJSON.version);
 
   if (command === "setup") return setup(args);
+  if (command === "link-inventory-device") return linkInventoryDevice(args);
   if (command === "doctor" || command === "status") return doctor(args);
   if (command === "update") return update();
   if (command === "app-control") {
@@ -237,6 +238,24 @@ async function pair(args) {
   return runHelper(helperArgs, { inherit: true });
 }
 
+async function linkInventoryDevice(args) {
+  const { values } = parseArgs({ args, options: { device: { type: "string" }, "remote-base-url": { type: "string" } } });
+  if (!values.device) throw new Error("Pass --device with the iPhone's identifier from Xcode Device Hub.");
+  const { httpsOrigin } = await import("../src/managedDeliveryProtocol.js");
+  const baseURL = httpsOrigin(values["remote-base-url"] || runHelperJSON(["setup-status"])?.suggestedRemoteBaseUrl);
+  if (!baseURL) throw new Error("Pass the HTTPS URL of the Mac already paired in Companion using --remote-base-url.");
+  const { createPhase4ProductionStoreFactories } = await import("../src/persistence/phase4ProductionStores.js");
+  const { DeviceInventoryAdapter } = await import("../src/deviceInventory.js");
+  const pairing = createPhase4ProductionStoreFactories({ deviceMaintenance: false }).createPairingStore().load();
+  if (!pairing?.token) throw new Error("Pair the Mac in Swift Sim first.");
+  const selector = await new DeviceInventoryAdapter().selectInventoryDevice(values.device, pairing.token);
+  if (!selector) throw new Error("Xcode could not uniquely match that paired iPhone. Check the exact identifier and connection.");
+  const link = new URL("swift-sim://inventory-device");
+  link.searchParams.set("base", baseURL);
+  link.searchParams.set("device", selector);
+  console.log(link.href);
+}
+
 function normalizeURL(value) {
   return String(value || "").replace(/\/+$/, "");
 }
@@ -312,7 +331,9 @@ async function deliverChangeCommand(args) {
       const { managedDeliveryEnabled } = await import("../src/managedDeliveryClient.js");
       if (values.install === "auto" && !input.delivery && !input["remote-base-url"] && !managedDeliveryEnabled()) {
         const setup = runHelperJSON(["setup-status"]);
-        if (setup?.suggestedRemoteBaseUrl) input = { ...input, "remote-base-url": setup.suggestedRemoteBaseUrl };
+        if (setup?.ok && setup.tailscaleServe?.remoteBaseUrl) {
+          input = { ...input, "remote-base-url": setup.tailscaleServe.remoteBaseUrl };
+        }
       }
       let unchanged;
       if (values.install === "auto") {
@@ -999,6 +1020,7 @@ function printHelp() {
 
 Usage:
   swift-sim setup                 Configure the helper and detected coding agents
+  swift-sim link-inventory-device --device <id>  Link a specific Xcode iPhone for installed-version checks
   swift-sim doctor [--json]       Check install and optional Simulator setup
   swift-sim update                Update Homebrew and detected agent integrations
   swift-sim notifications ...    Configure or inspect Apple push delivery

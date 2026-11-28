@@ -50,8 +50,18 @@ struct SwiftSimCompanionApp: App {
                     guard let target else { return }
                     Task { await sessionStore.openTestingNotification(target) }
                 }
+                .onReceive(sessionStore.$pendingInventoryDeviceLink) { link in
+                    if let link { pairingAlert = .inventory(link) }
+                }
                 .alert(item: $pairingAlert) { item in
                     switch item {
+                    case .inventory(let link):
+                        return Alert(
+                            title: Text("Link this iPhone to Xcode?"),
+                            message: Text("Only continue if you selected this iPhone in Xcode on the paired Mac. Swift Sim will use that device to check installed app versions."),
+                            primaryButton: .cancel(),
+                            secondaryButton: .default(Text("Link iPhone")) { sessionStore.bindInventoryDevice(link) }
+                        )
                     case .confirmation(let pairing):
                         return Alert(
                             title: Text(sessionStore.pairedMac == nil ? "Connect this Mac?" : "Replace connected Mac?"),
@@ -251,10 +261,13 @@ private final class SwiftSimRequestFenceProtocol: URLProtocol {
 
 private enum PairingAlert: Identifiable {
     case confirmation(PendingPairing)
+    case inventory(InventoryDeviceLink)
     case failure(String)
 
     var id: String {
         switch self {
+        case .inventory(let link):
+            return "inventory:\(link.baseURL.absoluteString)"
         case .confirmation(let pairing):
             return "confirmation:\(pairing.id.uuidString)"
         case .failure(let message):
@@ -696,6 +709,7 @@ extension PairedMac {
         case displayName
         case pairedAt
         case lastSeenAt
+        case inventoryDeviceSelector
     }
 
     init(from decoder: Decoder) throws {
@@ -707,6 +721,7 @@ extension PairedMac {
         displayName = try container.decode(String.self, forKey: .displayName)
         pairedAt = try container.decode(Date.self, forKey: .pairedAt)
         lastSeenAt = try container.decodeIfPresent(Date.self, forKey: .lastSeenAt)
+        inventoryDeviceSelector = try container.decodeIfPresent(String.self, forKey: .inventoryDeviceSelector)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -720,5 +735,6 @@ extension PairedMac {
         try container.encode(displayName, forKey: .displayName)
         try container.encode(pairedAt, forKey: .pairedAt)
         try container.encodeIfPresent(lastSeenAt, forKey: .lastSeenAt)
+        try container.encodeIfPresent(inventoryDeviceSelector, forKey: .inventoryDeviceSelector)
     }
 }

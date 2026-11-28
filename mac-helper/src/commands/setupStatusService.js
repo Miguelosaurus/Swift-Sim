@@ -278,7 +278,8 @@ function parseServeRemoteBaseUrl(output, port) {
       currentUrl = (candidateUrl || "").replace(/\/$/, "");
       continue;
     }
-    if (currentUrl && trimmed.includes(`proxy http://127.0.0.1:${port}`)) return currentUrl;
+    const rootProxy = trimmed.match(/(?:^|\s)\/\s+proxy\s+http:\/\/127\.0\.0\.1:(\d+)\/?$/);
+    if (currentUrl && rootProxy?.[1] === String(port)) return currentUrl;
   }
   return "";
 }

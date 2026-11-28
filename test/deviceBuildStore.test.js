@@ -19,6 +19,7 @@ import {
 import { DEVICE_BUILD_SQLITE_MIGRATIONS } from "../mac-helper/src/persistence/deviceBuildSqliteSchema.js";
 import { createSqliteDeviceBuildStore } from "../mac-helper/src/persistence/phase4DeviceBuildStore.js";
 import { SwiftSimSqliteDatabase } from "../mac-helper/src/persistence/swiftSimSqliteDatabase.js";
+import { installationVerificationCandidates } from "../mac-helper/src/http/deviceInstallationReconciliationCoordinator.js";
 
 function withStore(run) {
   const directory = mkdtempSync(join(tmpdir(), "swift-sim-store-test-"));
@@ -82,6 +83,15 @@ test("device builds group under one stable app identity", () => withStore((store
   assert.equal(apps.length, 1);
   assert.equal(apps[0].builds.length, 2);
   assert.equal(apps[0].bundleIdentifier, "com.example.app");
+}));
+
+test("Companion install requests preserve the request without authorizing a scan of other phones", () => withStore((store) => {
+  const build = completeBuild(store, "Example", "com.example.app", "TEAM123", "1.0", "1");
+  store.markInstallRequested(build.id);
+  assert.equal(installationVerificationCandidates(store.list(), Date.now).length, 1);
+  const requested = store.markInstallRequested(build.id, { verify: false });
+  assert.equal(requested.installation.state, "requested");
+  assert.equal(installationVerificationCandidates(store.list(), Date.now).length, 0);
 }));
 
 test("build numbers advance for repeated Swift Sim builds of the same app", () => withStore((store) => {

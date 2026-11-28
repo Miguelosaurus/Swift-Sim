@@ -5,8 +5,8 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 ## Unreleased
 
 - Refresh the paired iPhone app library while Swift Sim is open so ready builds
-  appear without opening a link. Show the installed bundle version and build
-  observed on the Mac's connected iPhone, including installs from Xcode.
+  appear without opening a link. Link the iPhone to its exact Xcode device
+  to show its current installed versions, including installs from Xcode.
 - Reuse a named Cloudflare Tunnel on enrolled Macs, keep each build's link
   expiry independent, and retry delivery from the saved signed build. Report
   Cloudflare rate limiting when a temporary Quick Tunnel cannot start.

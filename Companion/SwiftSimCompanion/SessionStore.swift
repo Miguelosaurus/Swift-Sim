@@ -75,6 +75,7 @@ final class SessionStore: ObservableObject {
     @Published private(set) var buildCurrentSourceMessage: String?
     @Published private(set) var libraryActionNotice: LibraryActionNotice?
     @Published private(set) var pairedMac: PairedMac?
+    @Published private(set) var pendingInventoryDeviceLink: InventoryDeviceLink?
     @Published private(set) var helperStatus: HelperConnectionStatus = .notPaired
     @Published private(set) var isPairingMac = false
     @Published private(set) var pairingErrorMessage: String?
@@ -117,6 +118,10 @@ final class SessionStore: ObservableObject {
 
     @discardableResult
     func open(_ url: URL) -> Bool {
+        if let link = InventoryDeviceLink(url: url) {
+            pendingInventoryDeviceLink = link
+            return true
+        }
         if PairingInvite(url: url) != nil {
             isMacSettingsPresented = true
             Task { _ = await pairMac(using: url) }
@@ -507,9 +512,6 @@ final class SessionStore: ObservableObject {
     func refreshAppState() async {
         if currentDeviceBuild != nil {
             await refreshDeviceBuild()
-            if Self.installationVerificationIsActive(deviceBuildStatus?.installation?.state) {
-                await verifyCurrentBuildInstallation()
-            }
         }
         await refreshHelperStatus()
     }
@@ -615,6 +617,7 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: build.installRequestURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 8
+        request.setValue("1", forHTTPHeaderField: "X-Swift-Sim-Companion-Install")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let decoded = try? JSONDecoder().decode(DeviceBuildStatus.self, from: data),
@@ -630,7 +633,7 @@ final class SessionStore: ObservableObject {
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
             ) {
-                deviceBuildActionMessage = "Install requested. Swift Sim will verify it when your Mac reconnects."
+                deviceBuildActionMessage = "Install requested. Return after iOS finishes installing."
             }
             return
         }
@@ -691,36 +694,6 @@ final class SessionStore: ObservableObject {
         return currentBuildInstallURL()
     }
 
-    func verifyCurrentBuildInstallation() async {
-        guard let build = currentDeviceBuild else { return }
-        let viewRevision = deviceBuildViewRevision
-        let pairingSnapshot = pairingRevision
-        do {
-            let decoded = try await fetchDeviceBuildStatus(
-                urls: preferredDeviceBuildURLs(
-                    direct: build.verifyURL,
-                    paired: pairedMac?.buildVerifyURL(build.id)
-                ),
-                method: "POST",
-                timeout: 25
-            )
-            guard Self.deviceBuildResponseIsCurrent(
-                current: currentDeviceBuild,
-                expected: build,
-                currentRevision: deviceBuildViewRevision,
-                expectedRevision: viewRevision
-            ), pairingRevision == pairingSnapshot else { return }
-            let resolvedSession = renewedDeviceBuildSession(from: decoded) ?? build
-            if resolvedSession != build { invalidateInstallHandoff(); deviceBuildViewRevision &+= 1 }
-            currentDeviceBuild = resolvedSession
-            deviceBuildStatus = decoded
-            deviceBuildLoadError = nil
-            upsertManagedBuild(ManagedBuild(session: resolvedSession, status: decoded))
-        } catch {
-            // Keep the last known install state when no verification source is reachable.
-        }
-    }
-
     private func preferredDeviceBuildURLs(direct: URL, paired: URL?) -> [URL] {
         Self.preferredDeviceBuildURLs(
             direct: direct,
@@ -744,15 +717,12 @@ final class SessionStore: ObservableObject {
     }
 
     private func fetchDeviceBuildStatus(
-        urls: [URL],
-        method: String = "GET",
-        timeout: TimeInterval = 8
+        urls: [URL]
     ) async throws -> DeviceBuildStatus {
         var lastError: Error = SessionStoreRequestError.noReachableSource
         for url in urls {
             var request = URLRequest(url: url)
-            request.httpMethod = method
-            request.timeoutInterval = timeout
+            request.timeoutInterval = 8
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -1240,6 +1210,29 @@ final class SessionStore: ObservableObject {
         UserDefaults.standard.removeObject(forKey: pairedMacKey)
     }
 
+    func bindInventoryDevice(_ link: InventoryDeviceLink) {
+        guard let mac = pairedMac, link.matches(mac) else {
+            showLibraryAction("Connect the Mac that created this iPhone link first.", kind: .error)
+            return
+        }
+        var bound = mac
+        bound.inventoryDeviceSelector = link.selector
+        pairedMac = bound
+        guard savePairedMac() else {
+            pairedMac = mac
+            showLibraryAction("Swift Sim couldn't save this iPhone link. Try again.", kind: .error)
+            return
+        }
+        pairingRevision &+= 1
+        managedApps = managedApps.map { app in
+            var updated = app
+            updated.installedApp = nil
+            return updated
+        }
+        saveManagedApps()
+        Task { await refreshHelperStatus() }
+    }
+
     private func pairingFailureMessage(for error: Error, mac: PairedMac) -> String {
         pairingFailureMessage(for: error, host: mac.hostDisplayName)
     }
@@ -1496,6 +1489,7 @@ final class SessionStore: ObservableObject {
         do {
             var request = URLRequest(url: mac.appsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.setValue(mac.inventoryDeviceSelector, forHTTPHeaderField: "X-Swift-Sim-Inventory-Device")
             let (data, response) = try await URLSession.shared.data(for: request)
             guard !Task.isCancelled, managedAppMutationsInFlight.isEmpty, Self.pairingResponseIsCurrent(
                 current: pairedMac,
@@ -1529,7 +1523,7 @@ final class SessionStore: ObservableObject {
                 guard let latest = builds.first else { continue }
                 var managed = ManagedApp(build: latest)
                 managed.detectedBuild = app.detectedBuild
-                managed.installedApp = app.installedApp
+                managed.installedApp = mac.inventoryDeviceSelector == nil ? nil : app.installedApp
                 managed.ownerPairingID = mac.id
                 managed.displayName = app.name
                 managed.bundleIdentifier = app.bundleIdentifier
@@ -1736,10 +1730,6 @@ final class SessionStore: ObservableObject {
         return status == nil ? local : remote
     }
 
-    static func installationVerificationIsActive(_ state: String?) -> Bool {
-        ["requested", "not-installed", "different-version"].contains(state ?? "")
-    }
-
     private static func parseDate(_ value: String) -> Date? {
         SwiftSimISO8601.date(from: value)
     }
@@ -1827,6 +1817,7 @@ struct PairedMac: Identifiable, Codable, Equatable {
     let displayName: String
     let pairedAt: Date
     let lastSeenAt: Date?
+    var inventoryDeviceSelector: String? = nil
 
     var baseURL: URL {
         URL(string: baseURLString)!
@@ -1861,10 +1852,6 @@ struct PairedMac: Identifiable, Codable, Equatable {
 
     func buildStatusURL(_ id: String) -> URL {
         buildURL(id)
-    }
-
-    func buildVerifyURL(_ id: String) -> URL {
-        buildURL(id, action: "verify")
     }
 
     private func buildURL(_ id: String, action: String? = nil) -> URL {
@@ -1911,7 +1898,7 @@ struct PairedMac: Identifiable, Codable, Equatable {
     }
 
     func updated(name: String) -> PairedMac {
-        PairedMac(
+        var updated = PairedMac(
             id: id,
             token: token,
             baseURLString: baseURLString,
@@ -1919,6 +1906,8 @@ struct PairedMac: Identifiable, Codable, Equatable {
             pairedAt: pairedAt,
             lastSeenAt: Date()
         )
+        updated.inventoryDeviceSelector = inventoryDeviceSelector
+        return updated
     }
 
     private init(id: String, token: String, baseURLString: String, displayName: String, pairedAt: Date, lastSeenAt: Date?) {
@@ -1928,6 +1917,30 @@ struct PairedMac: Identifiable, Codable, Equatable {
         self.displayName = displayName
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
+    }
+}
+
+struct InventoryDeviceLink {
+    let baseURL: URL
+    let selector: String
+
+    init?(url: URL) {
+        guard url.scheme == "swift-sim", url.host == "inventory-device", url.path.isEmpty,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.count == 2,
+              let base = items.first(where: { $0.name == "base" })?.value,
+              let origin = URLComponents(string: base), origin.scheme == "https",
+              origin.host != nil, origin.user == nil, origin.password == nil,
+              origin.path.isEmpty, origin.query == nil, origin.fragment == nil,
+              let baseURL = origin.url,
+              let selector = items.first(where: { $0.name == "device" })?.value,
+              selector.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+        self.baseURL = baseURL
+        self.selector = selector
+    }
+
+    func matches(_ mac: PairedMac) -> Bool {
+        baseURL.absoluteString == mac.baseURLString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 }
 
@@ -2031,10 +2044,6 @@ struct DeviceBuildSession: Identifiable, Equatable {
 
     var installRequestURL: URL {
         baseURL.appending(path: "api/device-builds/\(id)/install-request").appending(queryItems: [.init(name: "token", value: token)])
-    }
-
-    var verifyURL: URL {
-        baseURL.appending(path: "api/device-builds/\(id)/verify").appending(queryItems: [.init(name: "token", value: token)])
     }
 
     var installPageURL: URL {

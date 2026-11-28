@@ -20,7 +20,7 @@ import { quickTunnelFailure } from "../src/deviceDeliveryCore.js";
 import { normalizeDeviceBuildTTLMinutes } from "../src/deviceBuildDefaults.js";
 import { mutateDeliveryGenerationState, publishDeliveryGenerationState, readDeliveryGenerationState } from "../src/deviceDeliveryState.js";
 import { connectManagedDelivery } from "../src/managedDeliveryClient.js";
-import { MANAGED_DELIVERY_PROVIDER, MANAGED_DELIVERY_RETRY } from "../src/managedDeliveryProtocol.js";
+import { MANAGED_DELIVERY_PROVIDER, MANAGED_DELIVERY_RETRY, MANAGED_DELIVERY_UNAVAILABLE } from "../src/managedDeliveryProtocol.js";
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const RETAIN_LOG_BYTES = 1024 * 1024;
@@ -95,7 +95,9 @@ try {
     else startQuickTunnel();
   }
 } catch (error) {
-  await fail(managed ? MANAGED_DELIVERY_RETRY : error instanceof Error ? error.message : String(error), error?.retryAfter);
+  const detail = managed && error?.code !== MANAGED_DELIVERY_UNAVAILABLE
+    ? MANAGED_DELIVERY_RETRY : error instanceof Error ? error.message : String(error);
+  await fail(detail, error?.retryAfter, error?.permanent ? { permanent: true, enrollmentRequired: error.enrollmentRequired === true } : {});
 }
 
 function startQuickTunnel() {
@@ -268,7 +270,7 @@ async function waitForHealth(baseUrl, timeoutMs) {
   throw new Error("Device delivery gateway did not become healthy.");
 }
 
-async function shutdown(status, error = "", retryAfter) {
+async function shutdown(status, error = "", retryAfter, recovery = {}) {
   if (finished) return;
   finished = true;
   stopping.abort();
@@ -283,15 +285,16 @@ async function shutdown(status, error = "", retryAfter) {
     status: allExited ? status : "failed-shutdown",
     publicBaseUrl: "",
     ...(Number.isFinite(retryAfter) ? { retryAfter } : {}),
+    ...recovery,
     ...(!allExited ? { error: error || "Delivery shutdown could not confirm that every child process exited." } : error ? { error } : {}),
   });
   process.exitCode = status === "failed" || !allExited ? 1 : 0;
 }
 
-async function fail(message, retryAfter) {
+async function fail(message, retryAfter, recovery) {
   if (finished) return;
   appendLog(`[manager] ${message}\n`);
-  await shutdown("failed", message, retryAfter);
+  await shutdown("failed", message, retryAfter, recovery);
 }
 
 async function terminateChildProcessGroup(child, timeoutMs) {

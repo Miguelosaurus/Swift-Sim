@@ -12,7 +12,7 @@ import {
   deviceBuildCapabilityExpired,
   publicCapabilityDeviceBuild,
 } from "./deviceBuildCapability.js";
-import { claimDeviceVerification } from "./deviceVerificationGate.js";
+import { claimDeviceVerification, installRequestUsesUnscopedInventory } from "./deviceVerificationGate.js";
 import { sanitizePublicBuildLogs } from "./publicBuildLogs.js";
 
 const require = createRequire(import.meta.url);
@@ -140,7 +140,7 @@ export async function handlePublicDeviceBuildCapability(
       return true;
     }
     if (route.kind === "install-request") {
-      const requested = builds.markInstallRequested(build.id);
+      const requested = builds.markInstallRequested(build.id, { verify: installRequestUsesUnscopedInventory(req) });
       if (!requested) {
         writeJson(res, 404, { error: "This build is no longer available." });
         return true;

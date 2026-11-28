@@ -92,6 +92,19 @@ test("healthy setup status preserves projection and uses hardened owned command 
   }
 });
 
+test("Tailnet DNS and a nonmatching Serve proxy do not supply a device install origin", async () => {
+  for (const serve of ["", "|-- /preview proxy http://127.0.0.1:47217", "|-- / proxy http://127.0.0.1:472170"]) {
+    const { deps } = harness();
+    deps.commandRunner.run = async request => ({
+      code: 0, stderr: "", stdout: request.args.includes("--json")
+        ? onlineStatus() : `https://mac.tail.ts.net/\n${serve}\n`,
+    });
+    const status = await createSetupStatusService(deps).setupStatus({ host: "127.0.0.1", port: 47217 });
+    assert.equal(status.suggestedRemoteBaseUrl, "https://mac.tail.ts.net");
+    assert.equal(status.tailscaleServe.remoteBaseUrl, "");
+  }
+});
+
 test("backend conflicts remain fail-closed while exposing backend diagnostics", async () => {
   const app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
   const socket = "/Users/test/.tailscale-userspace/tailscaled.sock";

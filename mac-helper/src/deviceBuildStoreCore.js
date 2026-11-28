@@ -139,17 +139,16 @@ export class DeviceBuildStore {
     return this.withTransaction((state) => state.builds.get(id));
   }
 
-  markInstallRequested(id) {
+  markInstallRequested(id, { verify = true } = {}) {
     return this.withTransaction((state) => {
       const build = state.builds.get(id);
       if (!build) return null;
       build.installation = normalizeInstallation(build.installation);
       build.installation.state = ["verified", "launch-confirmed"].includes(build.installation.state) ? build.installation.state : "requested";
-      build.installation.requestedAt = new Date().toISOString();
-      build.installation.verificationDeadlineAt = new Date(
-        Date.now() + 15 * 60 * 1000,
-      ).toISOString();
-      build.installation.updatedAt = new Date().toISOString();
+      const now = Date.now();
+      build.installation.requestedAt = new Date(now).toISOString();
+      build.installation.verificationDeadlineAt = new Date(now + (verify ? 15 * 60 * 1000 : 0)).toISOString();
+      build.installation.updatedAt = build.installation.requestedAt;
       touchBuild(build);
       return build;
     });

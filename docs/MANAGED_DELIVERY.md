@@ -49,6 +49,9 @@ The Mac needs no Cloudflare account or DNS credentials. The enrollment broker
 stores a hash of its installation credential, the opaque installation identity,
 and its tunnel allocation. The Mac stores only its own enrollment and
 connector credential in a private local file.
+If the first invitation expires before enrollment completes, run setup again
+with a fresh invitation from the same broker. Swift Sim keeps the Mac's
+installation credential so an interrupted enrollment can be resumed.
 
 `GET /admin/status` reports allocation use and capacity. An allocation
 reserves capacity before the broker makes Cloudflare requests. The broker

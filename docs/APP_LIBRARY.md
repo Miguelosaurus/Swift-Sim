@@ -25,10 +25,12 @@ screen.
 without copying their products. Installation needs exact device confirmation;
 compiler readiness is qualified separately. Disposable imported history is bounded.
 
-When Xcode can reach exactly one trusted iPhone, the app page also shows the
-version and build currently installed on that iPhone, including installs made
-outside Swift Sim. This reports the installed version metadata and leaves
-saved build history and exact-binary launch confirmation intact.
+To see actual installed versions, copy this iPhone's device identifier from
+Xcode Device Hub and run `swift-sim link-inventory-device --device <identifier>`
+on the paired Mac. Open the link on that iPhone or paste it into Swift Sim, then
+confirm. Swift Sim reads
+only that exact phone, even when several iPhones are connected. When the
+phone cannot be matched or reached, the library shows its saved status.
 
 New builds on enrolled Macs use [managed Cloudflare install delivery](MANAGED_DELIVERY.md).
 Swift Sim retries preparing an unavailable install connection from the saved
