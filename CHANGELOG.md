@@ -4,6 +4,8 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.13 - 2026-11-28
+
 - Refresh the paired iPhone app library while Swift Sim is open so ready builds
   appear without opening a link. Link the iPhone to its exact Xcode device
   to show its current installed versions, including installs from Xcode.
