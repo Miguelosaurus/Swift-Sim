@@ -1,4 +1,5 @@
 import Combine
+import LocalAuthentication
 import XCTest
 import UserNotifications
 @testable import SwiftSimCompanion
@@ -52,6 +53,110 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testNotificationTapOpensTheRequestAndWaitsForAllowInCompanion() async throws {
+        try await checkTestingEntry(.notification)
+    }
+
+    @MainActor
+    func testInAppTestWithAgentAuthenticatesBeforeRunnerLaunch() async throws {
+        try await checkTestingEntry(.inApp)
+    }
+
+    @MainActor
+    func testColdAllowNotificationWaitsForForegroundPresentation() async throws {
+        try await checkTestingEntry(.coldAllow)
+    }
+
+    @MainActor
+    func testWarmAllowNotificationWaitsForReactivationAndReusesPrelaunchAuth() async throws {
+        try await checkTestingEntry(.warmAllow)
+    }
+
+    private enum TestingEntry { case notification, inApp, coldAllow, warmAllow }
+
+    @MainActor
+    private func checkTestingEntry(_ entry: TestingEntry) async throws {
+        let (storage, name) = defaults()
+        defer { storage.removePersistentDomain(forName: name) }
+        let macID = "installation-one"
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 10)
+        let notifications = CompanionNotifications(defaults: storage)
+        var steps: [String] = []
+        let center = ActivityCenter(defaults: storage, notifications: notifications, transport: { request in
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(request.url?.lastPathComponent, item.id)
+                steps.append("approved")
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            if request.url?.path.contains("/app-testing/") == true {
+                XCTAssertEqual(request.url?.lastPathComponent, entry == .inApp ? "pending" : item.id)
+                let requestObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item))
+                let data = try JSONSerialization.data(withJSONObject: ["request": requestObject, "macID": macID, "maximumSeconds": 3600])
+                return (data, self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        let pairing = PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        let action = entry == .notification ? UNNotificationDefaultActionIdentifier : CompanionNotificationDelegate.allowTestingAction
+        let payload = ["appTestingRequestId": item.id, "macID": macID]
+        let target = try XCTUnwrap(CompanionNotificationDelegate.testingTarget(userInfo: payload, action: action))
+        XCTAssertNil(CompanionNotificationDelegate.testingTarget(userInfo: payload, action: UNNotificationDismissActionIdentifier))
+        if entry == .coldAllow { notifications.receivedTesting(target) }
+        let session = SessionStore(activity: center, initialPairedMac: pairing)
+        let presented = expectation(description: "Exact testing screen selected")
+        let presentation = session.$isAppTestingPresented.dropFirst().first(where: { $0 }).sink { _ in presented.fulfill() }
+        defer { presentation.cancel() }
+        if entry == .inApp {
+            center.connect(to: pairing)
+            session.showTesting(for: item.app, named: item.name)
+        } else if entry != .coldAllow {
+            notifications.receivedTesting(target)
+        }
+        await fulfillment(of: [presented], timeout: 2)
+        XCTAssertEqual(session.appTestingBundleID, item.app)
+        XCTAssertEqual(session.appTestingAutoAllowRequestID, entry == .coldAllow || entry == .warmAllow ? item.id : nil)
+        XCTAssertEqual(session.appTestingTarget, entry == .inApp ? nil : target)
+        let resolved = try await center.testingRequest(id: session.appTestingTarget?.requestID, app: session.appTestingBundleID,
+                                                       expectedMacID: session.appTestingTarget?.macID)
+        var handoff = AppTestingHandoff(approval: try XCTUnwrap(resolved.request), macID: resolved.macID)
+        do {
+            try await center.authorizeTestingHandoff(handoff, isPresented: { false }, authenticate: { _ in
+                XCTFail("Pending scene activation must not start device authentication")
+                return false
+            }) { XCTFail("An inactive presentation must not open the runner") }
+            XCTFail("Wait for a foreground presentation")
+        } catch ActivityCenter.TestingApprovalError.presentationInactive {}
+        XCTAssertTrue(steps.isEmpty)
+        if entry == .coldAllow || entry == .warmAllow {
+            var foreground = true
+            do {
+                try await center.authorizeTestingHandoff(handoff, isPresented: { foreground }, authenticate: { _ in
+                    foreground = false
+                    throw LAError(.systemCancel)
+                }) { XCTFail("An interrupted biometric prompt cannot open the runner") }
+                XCTFail("Wait for the foreground scene and retry the same approval")
+            } catch ActivityCenter.TestingApprovalError.presentationInactive {}
+            XCTAssertFalse(center.claimTestingHandoff(handoff))
+        }
+        try await center.authorizeTestingHandoff(handoff, isPresented: { true }, authenticate: { _ in
+            XCTAssertFalse(center.claimTestingHandoff(handoff))
+            steps.append("authenticated")
+            return true
+        }) {
+            XCTAssertTrue(center.claimTestingHandoff(handoff))
+            steps.append("opened")
+        }
+        let callback = try XCTUnwrap(URL(string: "swift-sim://app-testing/return?attempt=\(handoff.attempt)&status=ready"))
+        XCTAssertEqual(handoff.acceptReturn(from: callback), .returned)
+        _ = try await center.approveTesting(item, macID: macID, handoff: handoff, isPresented: { true }, authenticate: { _ in
+            XCTFail("The warm callback must use the prelaunch authentication")
+            return false
+        }) { XCTAssertEqual($0, .sending) }
+        XCTAssertEqual(steps, ["authenticated", "opened", "approved"])
+    }
+
+    @MainActor
     func testTestingApprovalOnlyPostsAfterDeviceAuthenticationSucceeds() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }
@@ -75,7 +180,7 @@ final class ActivityTests: XCTestCase {
         for authenticate in [ { (_: String) async throws -> Bool in false },
                               { (_: String) async throws -> Bool in throw CancellationError() } ] {
             do {
-                _ = try await center.approveTesting(item, macID: "installation-one", authenticate: authenticate) { stage in
+                _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: authenticate) { stage in
                     XCTAssertNotEqual(stage, .sending)
                 }
                 XCTFail("A failed attempt cannot approve testing")
@@ -83,7 +188,7 @@ final class ActivityTests: XCTestCase {
             XCTAssertEqual(stages, [])
         }
 
-        _ = try await center.approveTesting(item, macID: "installation-one", authenticate: { app in
+        _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: { app in
             XCTAssertEqual(app, "Fixture")
             stages.append("authenticate")
             return true
@@ -113,23 +218,24 @@ final class ActivityTests: XCTestCase {
         center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
         await center.refresh()
         do {
-            try await center.authorizeTestingHandoff(handoff, authenticate: { _ in false }) {
+            try await center.authorizeTestingHandoff(handoff, isPresented: { true }, authenticate: { _ in false }) {
                 XCTFail("A denied authentication cannot open the runner")
             }
             XCTFail("Authentication must precede the runner")
         } catch ActivityCenter.TestingApprovalError.authenticationFailed {}
-        XCTAssertFalse(center.canLaunchTestingHandoff(handoff))
-        try await center.authorizeTestingHandoff(handoff, authenticate: { _ in
-            XCTAssertFalse(center.canLaunchTestingHandoff(handoff))
+        XCTAssertFalse(center.claimTestingHandoff(handoff))
+        try await center.authorizeTestingHandoff(handoff, isPresented: { true }, authenticate: { _ in
+            XCTAssertFalse(center.claimTestingHandoff(handoff))
             steps.append("authenticated")
             return true
         }) {
-            XCTAssertTrue(center.canLaunchTestingHandoff(handoff))
+            XCTAssertTrue(center.claimTestingHandoff(handoff))
+            XCTAssertFalse(center.claimTestingHandoff(handoff))
             steps.append("runner")
         }
         let callback = try XCTUnwrap(URL(string: "swift-sim://app-testing/return?attempt=\(handoff.attempt)&status=ready"))
         XCTAssertEqual(handoff.acceptReturn(from: callback), .returned)
-        _ = try await center.approveTesting(item, macID: handoff.macID, handoff: handoff, authenticate: { _ in
+        _ = try await center.approveTesting(item, macID: handoff.macID, handoff: handoff, isPresented: { true }, authenticate: { _ in
             XCTFail("The matched return can use the fresh in-memory authorization")
             return false
         }) { XCTAssertEqual($0, .sending) }
@@ -165,8 +271,16 @@ final class ActivityTests: XCTestCase {
         })
         center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
         await center.refresh()
-        XCTAssertFalse(center.canLaunchTestingHandoff(restored))
-        _ = try await center.approveTesting(item, macID: restored.macID, retry: true, handoff: restored, authenticate: { _ in
+        XCTAssertFalse(center.claimTestingHandoff(restored))
+        do {
+            _ = try await center.approveTesting(item, macID: restored.macID, handoff: restored, isPresented: { true }, authenticate: { _ in
+                XCTFail("A runner callback must never start another authentication implicitly")
+                return false
+            }) { _ in }
+            XCTFail("An unverified callback cannot approve a request")
+        } catch ActivityCenter.TestingApprovalError.handoffAuthorizationLost {}
+        XCTAssertEqual(steps, [])
+        _ = try await center.approveTesting(item, macID: restored.macID, retry: true, handoff: restored, isPresented: { true }, authenticate: { _ in
             steps.append("authenticated")
             return true
         }) { _ in }
@@ -186,7 +300,7 @@ final class ActivityTests: XCTestCase {
         let id = UUID().uuidString.lowercased()
         let expired = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture", expiresAt: 1, state: "pending")
         do {
-            _ = try await center.approveTesting(expired, macID: "installation-one", authenticate: { _ in
+            _ = try await center.approveTesting(expired, macID: "installation-one", isPresented: { true }, authenticate: { _ in
                 XCTFail("An expired request cannot prompt for authentication")
                 return true
             }) { _ in XCTFail("An expired request cannot enter the sending stage") }
@@ -196,7 +310,7 @@ final class ActivityTests: XCTestCase {
         let item = AppTestingRequest(id: id, app: expired.app, name: expired.name,
                                      expiresAt: Date().timeIntervalSince1970 + 60, state: "pending")
         do {
-            _ = try await center.approveTesting(item, macID: "installation-one", authenticate: { _ in
+            _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: { _ in
                 center.connect(to: PairedMac(token: "other", baseURL: URL(string: "https://other.example")!))
                 return true
             }) { XCTAssertNotEqual($0, .sending) }
@@ -227,7 +341,7 @@ final class ActivityTests: XCTestCase {
         })
         center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
         await center.refresh()
-        let recovered = try await center.approveTesting(pending, macID: "installation-one", retry: true, authenticate: { _ in
+        let recovered = try await center.approveTesting(pending, macID: "installation-one", retry: true, isPresented: { true }, authenticate: { _ in
             XCTFail("Checking an existing session cannot prompt for a new approval")
             return true
         }) { XCTAssertEqual($0, .checking) }

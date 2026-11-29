@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 struct LibraryActionNotice: Equatable {
@@ -23,11 +24,20 @@ final class SessionStore: ObservableObject {
     @Published var appTestingTarget: AppTestingPushTarget?
     @Published var appTestingAutoAllowRequestID: String?
     private var openingTestingNotification: AppTestingPushTarget?
+    private var testingTapSubscription: AnyCancellable?
     private var testingPresentationPending = false
 
     func presentPendingTestingRequest() {
         guard testingPresentationPending else { return }
         testingPresentationPending = false
+        isAppTestingPresented = true
+    }
+
+    func showTesting(for app: String, named name: String) {
+        appTestingAppName = name
+        appTestingBundleID = app
+        appTestingTarget = nil
+        appTestingAutoAllowRequestID = nil
         isAppTestingPresented = true
     }
 
@@ -120,6 +130,12 @@ final class SessionStore: ObservableObject {
         self.activity.onForegroundEvent = { [weak self] event in
             let kind: LibraryActionNotice.Kind = event.isAttention ? .error : event.kind == "queued" ? .information : .success
             self?.showLibraryAction(event.isAttention ? "\(event.targetAppName ?? "Your app") needs attention. Ask your agent to check this update." : event.message.isEmpty ? event.title : "\(event.title). \(event.message)", kind: kind, dismissAfter: 7, supportIssue: event.isAttention ? event.supportIssue : nil)
+        }
+        testingTapSubscription = self.activity.notifications.$pendingTestingTap.compactMap { $0 }.sink { [weak self] target in
+            Task { @MainActor in
+                guard let self, self.activity.notifications.pendingTestingTap == target else { return }
+                await self.openTestingNotification(target)
+            }
         }
     }
 

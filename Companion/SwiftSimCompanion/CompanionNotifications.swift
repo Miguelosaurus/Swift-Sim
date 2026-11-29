@@ -144,9 +144,19 @@ struct CompanionNotificationDiagnostics: Codable, Equatable {
 }
 
 final class CompanionNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    nonisolated static let allowTestingAction = "ALLOW_APP_TESTING"
+
+    nonisolated static func testingTarget(userInfo: [AnyHashable: Any], action: String) -> AppTestingPushTarget? {
+        switch action {
+        case allowTestingAction: return AppTestingPushTarget(userInfo: userInfo, allowOnOpen: true)
+        case UNNotificationDefaultActionIdentifier: return AppTestingPushTarget(userInfo: userInfo)
+        default: return nil
+        }
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        let allow = UNNotificationAction(identifier: "ALLOW_APP_TESTING", title: "Allow Testing", options: [.foreground, .authenticationRequired])
+        let allow = UNNotificationAction(identifier: Self.allowTestingAction, title: "Allow Testing", options: [.foreground, .authenticationRequired])
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: "SWIFT_SIM_APP_TESTING", actions: [allow], intentIdentifiers: [])
         ])
@@ -167,8 +177,7 @@ final class CompanionNotificationDelegate: NSObject, UIApplicationDelegate, UNUs
         completionHandler([])
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let testing = AppTestingPushTarget(userInfo: response.notification.request.content.userInfo,
-            allowOnOpen: response.actionIdentifier == "ALLOW_APP_TESTING") {
+        if let testing = Self.testingTarget(userInfo: response.notification.request.content.userInfo, action: response.actionIdentifier) {
             Task { @MainActor in CompanionNotifications.shared.receivedTesting(testing) }
             completionHandler(); return
         }
