@@ -4,6 +4,10 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.14 - 2026-11-29
+
+- Keep the previous iPhone screen visible through the hot reload ripple. Show
+  the updated screen when the ripple finishes.
 - Open the exact build when tapping its ready notification, even if Swift Sim
   was showing an older install request.
 
