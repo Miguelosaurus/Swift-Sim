@@ -89,6 +89,11 @@ class ControlTests(unittest.TestCase):
         with patch.object(c.socket,'create_connection',side_effect=ConnectionRefusedError):self.run_control('close','--session',opened['session'])
         self.assertEqual(self.run_control('request-get','--request',request,'--authority','a'*64)['outcome'],'request-closed')
         self.assertEqual(self.run_control('request-cancel','--request',request,'--authority','a'*64)['outcome'],'request-cancelled')
+        next_request=self.run_control('request-create','--app',APP,'--name','Next test','--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001')['request']
+        self.assertNotEqual(next_request['id'],request)
+        self.assertEqual(next_request['state'],'pending')
+        self.code('REQUEST_REQUIRED',lambda:self.run_control('request-approve','--request',request,'--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001'))
+        self.code('APPROVAL_REQUIRED',lambda:self.run_control('open','--app',APP,'--request',next_request['id'],'--authority','a'*64))
 
     def test_expiry_wrong_pairing_and_other_app_invalidate_request(self):
         request=self.request()

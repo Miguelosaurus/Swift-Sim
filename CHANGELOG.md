@@ -15,6 +15,8 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 - Show progress from the first Allow Testing tap, require device
   authentication before approval, and recover the stop control if the
   Mac accepted an approval whose response was lost.
+- Open each testing request from its own notification and show when the
+  current test has ended.
 
 ## 0.6.14 - 2026-11-29
 

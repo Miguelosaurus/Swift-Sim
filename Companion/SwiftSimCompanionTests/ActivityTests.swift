@@ -19,6 +19,39 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testNewTestingNotificationReplacesAnOpenOldRequestWithTheExactPendingRequest() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let oldID = UUID().uuidString.lowercased()
+        let newID = UUID().uuidString.lowercased()
+        let macID = "installation-one"
+        let item = AppTestingRequest(id: newID, app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending")
+        let transport = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.lastPathComponent == "activity" {
+                return (try self.feed([]), self.response(request))
+            }
+            XCTAssertEqual(request.url?.lastPathComponent, newID)
+            let requestObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item))
+            let data = try JSONSerialization.data(withJSONObject: ["request": requestObject, "macID": macID, "maximumSeconds": 3600])
+            return (data, self.response(request))
+        })
+        let pairing = PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        let session = SessionStore(activity: transport, initialPairedMac: pairing)
+        session.isAppTestingPresented = true
+        session.appTestingTarget = AppTestingPushTarget(userInfo: ["appTestingRequestId": oldID, "macID": macID])
+        let target = try XCTUnwrap(AppTestingPushTarget(userInfo: ["appTestingRequestId": newID, "macID": macID]))
+
+        await session.openTestingNotification(target)
+
+        XCTAssertTrue(session.isAppTestingPresented)
+        XCTAssertEqual(session.appTestingTarget, target)
+        XCTAssertEqual(session.appTestingBundleID, item.app)
+        XCTAssertNil(session.appTestingAutoAllowRequestID)
+    }
+
+    @MainActor
     func testTestingApprovalOnlyPostsAfterDeviceAuthenticationSucceeds() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }

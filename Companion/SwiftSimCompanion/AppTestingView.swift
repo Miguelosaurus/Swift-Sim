@@ -98,12 +98,33 @@ struct AppTestingView: View {
                 clearHandoff()
                 showProblem("Testing hasn't opened", message: "Check the iPhone approval prompts before trying again.")
             }
+            .task(id: approved && scenePhase == .active ? request?.id : nil) {
+                await monitorApprovedRequest()
+            }
             .onChange(of: sessionStore.appTestingReturnURL) { _, _ in consumeReturn() }
             .onChange(of: sessionStore.appTestingAutoAllowRequestID) { _, _ in autoStart() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active, !consumeReturn() { autoStart() }
             }
             .onDisappear { approvalTask?.cancel() }
+        }
+    }
+
+    private func monitorApprovedRequest() async {
+        guard approved, scenePhase == .active, let item = request, let macID = requestMacID else { return }
+        while !Task.isCancelled {
+            if !launching, let result = try? await sessionStore.activity.testingRequest(id: item.id, app: item.app, expectedMacID: macID) {
+                guard !Task.isCancelled, !launching, request?.id == item.id else { return }
+                request = result.request
+                if result.request?.isApproved != true {
+                    approved = false
+                    requestEnded = true
+                    problem = nil
+                    message = "Test ended."
+                    return
+                }
+            }
+            try? await Task.sleep(for: .seconds(5))
         }
     }
 
