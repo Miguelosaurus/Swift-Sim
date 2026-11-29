@@ -41,9 +41,15 @@ struct ContentView: View {
             MacSettingsSheet()
                 .environmentObject(sessionStore)
         }
-        .sheet(isPresented: $sessionStore.isAppTestingPresented) {
+        .sheet(isPresented: $sessionStore.isAppTestingPresented, onDismiss: {
+            sessionStore.appTestingTarget = nil
+            sessionStore.appTestingAutoAllowRequestID = nil
+            sessionStore.appTestingAppName = nil
+            sessionStore.appTestingBundleID = nil
+        }) {
             AppTestingView(appName: sessionStore.appTestingAppName, appBundleID: sessionStore.appTestingBundleID)
                 .environmentObject(sessionStore)
+                .id(sessionStore.appTestingTarget)
         }
     }
 }
@@ -748,7 +754,7 @@ private struct ManagedAppDetailView: View {
         Button {
             sessionStore.appTestingAppName = app.displayName.swiftSimDisplayName
             sessionStore.appTestingBundleID = app.bundleIdentifier
-            sessionStore.appTestingRequest = nil
+            sessionStore.appTestingTarget = nil
             sessionStore.appTestingAutoAllowRequestID = nil
             sessionStore.isAppTestingPresented = true
         } label: {

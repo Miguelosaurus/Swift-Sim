@@ -32,6 +32,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan a Swift Sim pairing QR code to connect this iPhone to your Mac.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Confirm that you want to allow your agent to test an app on this iPhone.</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

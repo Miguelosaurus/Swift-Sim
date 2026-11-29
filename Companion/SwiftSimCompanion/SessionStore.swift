@@ -20,7 +20,7 @@ final class SessionStore: ObservableObject {
     @Published var appTestingReturnURL: URL?
     @Published var appTestingAppName: String?
     @Published var appTestingBundleID: String?
-    @Published var appTestingRequest: AppTestingRequest?
+    @Published var appTestingTarget: AppTestingPushTarget?
     @Published var appTestingAutoAllowRequestID: String?
     private var openingTestingNotification: AppTestingPushTarget?
     private var testingPresentationPending = false
@@ -34,20 +34,21 @@ final class SessionStore: ObservableObject {
     func openTestingNotification(_ target: AppTestingPushTarget) async {
         guard let mac = pairedMac, openingTestingNotification != target else { return }
         openingTestingNotification = target
-        defer { openingTestingNotification = nil }
+        defer { if openingTestingNotification == target { openingTestingNotification = nil } }
         let revision = pairingRevision
         activity.connect(to: mac)
         do {
             let loaded = try await activity.testingRequest(id: target.requestID, expectedMacID: target.macID)
-            guard Self.pairingResponseIsCurrent(current: pairedMac, expected: mac, currentRevision: pairingRevision, expectedRevision: revision) else { return }
-            guard let request = loaded else {
+            guard openingTestingNotification == target,
+                  Self.pairingResponseIsCurrent(current: pairedMac, expected: mac, currentRevision: pairingRevision, expectedRevision: revision) else { return }
+            guard let request = loaded.request else {
                 activity.notifications.clearTestingTap(target)
                 showLibraryAction("This testing request has ended. Ask your agent to start a new one.", kind: .information)
                 return
             }
             appTestingAppName = request.name
             appTestingBundleID = request.app
-            appTestingRequest = request
+            appTestingTarget = target
             appTestingAutoAllowRequestID = target.allowOnOpen ? request.id : nil
             testingPresentationPending = activity.isPresented || isMacSettingsPresented
             activity.isPresented = false
@@ -55,7 +56,8 @@ final class SessionStore: ObservableObject {
             if !testingPresentationPending { isAppTestingPresented = true }
             activity.notifications.clearTestingTap(target)
         } catch {
-            guard Self.pairingResponseIsCurrent(current: pairedMac, expected: mac, currentRevision: pairingRevision, expectedRevision: revision) else { return }
+            guard openingTestingNotification == target,
+                  Self.pairingResponseIsCurrent(current: pairedMac, expected: mac, currentRevision: pairingRevision, expectedRevision: revision) else { return }
             showLibraryAction("This testing request could not be verified. Check that the original Mac is connected.", kind: .information)
         }
     }

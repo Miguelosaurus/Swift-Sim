@@ -36,9 +36,13 @@ enum AppTestingHandoffTests {
         let request = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
             expiresAt: Date().timeIntervalSince1970 + 300, state: "pending")
         precondition(request.isValid && request.canAllow)
-        let intent = AppTestingHandoff(approval: request, minutes: 30)
+        let intent = AppTestingHandoff(approval: request, minutes: 30, macID: "mac-one")
         let savedIntent = try JSONDecoder().decode(AppTestingHandoff.self, from: JSONEncoder().encode(intent))
         precondition(savedIntent.approval == request && savedIntent.durationMinutes == 30)
+        precondition(savedIntent.matches(app: request.app, macID: "mac-one"))
+        precondition(!savedIntent.matches(app: "dev.fixture.other", macID: "mac-one"))
+        precondition(!savedIntent.matches(app: request.app, macID: "mac-two"))
+        precondition(!AppTestingHandoff(approval: request).matches(app: request.app, macID: nil))
         precondition(URLComponents(url: intent.launchURL, resolvingAgainstBaseURL: false)!.queryItems!.last?.value == "30")
         let push: [AnyHashable: Any] = ["appTestingRequestId": request.id, "macID": "mac-one", "allowOnOpen": true]
         precondition(AppTestingPushTarget(userInfo: push)?.allowOnOpen == false)

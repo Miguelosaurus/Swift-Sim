@@ -19,6 +19,110 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testTestingApprovalOnlyPostsAfterDeviceAuthenticationSucceeds() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        var stages: [String] = []
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.httpMethod == "POST" {
+                stages.append("post")
+                XCTAssertEqual(request.url?.lastPathComponent, "00000000-0000-0000-0000-000000000001")
+                let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
+                XCTAssertEqual(payload?["action"] as? String, "approve")
+                XCTAssertEqual(payload?["minutes"] as? Int, 30)
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let item = AppTestingRequest(id: "00000000-0000-0000-0000-000000000001", app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
+
+        for authenticate in [ { (_: String) async throws -> Bool in false },
+                              { (_: String) async throws -> Bool in throw CancellationError() } ] {
+            do {
+                _ = try await center.approveTesting(item, macID: "installation-one", authenticate: authenticate) { stage in
+                    XCTAssertNotEqual(stage, .sending)
+                }
+                XCTFail("A failed attempt cannot approve testing")
+            } catch ActivityCenter.TestingApprovalError.authenticationFailed {}
+            XCTAssertEqual(stages, [])
+        }
+
+        _ = try await center.approveTesting(item, macID: "installation-one", authenticate: { app in
+            XCTAssertEqual(app, "Fixture")
+            stages.append("authenticate")
+            return true
+        }) { stage in
+            stages.append(stage == .authenticating ? "prompt" : "sending")
+        }
+        XCTAssertEqual(stages, ["prompt", "authenticate", "sending", "post"])
+    }
+
+    @MainActor
+    func testTestingApprovalRejectsAnExpiredRequestOrAChangedPairing() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            XCTAssertNotEqual(request.httpMethod, "POST")
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let id = UUID().uuidString.lowercased()
+        let expired = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture", expiresAt: 1, state: "pending")
+        do {
+            _ = try await center.approveTesting(expired, macID: "installation-one", authenticate: { _ in
+                XCTFail("An expired request cannot prompt for authentication")
+                return true
+            }) { _ in XCTFail("An expired request cannot enter the sending stage") }
+            XCTFail("An expired request cannot approve testing")
+        } catch ActivityCenter.TestingApprovalError.expired {}
+
+        let item = AppTestingRequest(id: id, app: expired.app, name: expired.name,
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending")
+        do {
+            _ = try await center.approveTesting(item, macID: "installation-one", authenticate: { _ in
+                center.connect(to: PairedMac(token: "other", baseURL: URL(string: "https://other.example")!))
+                return true
+            }) { XCTAssertNotEqual($0, .sending) }
+            XCTFail("A changed pairing cannot approve testing")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .userAuthenticationRequired)
+        }
+    }
+
+    @MainActor
+    func testTestingApprovalRetryRecoversConsumedRequestAfterOriginalExpiry() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let id = UUID().uuidString.lowercased()
+        let pending = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture", expiresAt: 1,
+                                        state: "pending", minutes: 30)
+        let consumed = AppTestingRequest(id: id, app: pending.app, name: pending.name,
+                                         expiresAt: Date().timeIntervalSince1970 + 60, state: "consumed", minutes: 30)
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.lastPathComponent == "activity" {
+                return (try self.feed([]), self.response(request))
+            }
+            XCTAssertEqual(request.url?.lastPathComponent, id)
+            let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(consumed))
+            let data = try JSONSerialization.data(withJSONObject: ["request": body, "macID": "installation-one", "maximumSeconds": 3600])
+            return (data, self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let recovered = try await center.approveTesting(pending, macID: "installation-one", retry: true, authenticate: { _ in
+            XCTFail("Checking an existing session cannot prompt for a new approval")
+            return true
+        }) { XCTAssertEqual($0, .checking) }
+        XCTAssertTrue(recovered.isApproved)
+        XCTAssertEqual(recovered, consumed)
+    }
+
+    @MainActor
     func testActivePairingPollsLibraryWithoutAnyNotificationOrActivityEvent() async {
         let (storage, name) = defaults()
         defer { storage.removePersistentDomain(forName: name) }
