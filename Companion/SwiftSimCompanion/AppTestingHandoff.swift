@@ -8,6 +8,7 @@ struct AppTestingHandoff: Codable, Equatable {
     let approval: AppTestingRequest?
     let durationMinutes: Int?
     let macID: String?
+    private(set) var runnerReturnedAt: Date?
 
     static let storageKey = "swiftSim.appTesting.pendingLaunch"
     static let lifetime: TimeInterval = 90
@@ -26,7 +27,8 @@ struct AppTestingHandoff: Codable, Equatable {
     }
 
     func matches(app: String?, macID: String?) -> Bool {
-        secondsRemaining > 0 && self.macID == macID
+        (secondsRemaining > 0 || (runnerReturnedAt != nil && approval?.canAllow == true))
+            && self.macID == macID
             && (approval == nil || (macID != nil && approval?.isValid == true && (app == nil || approval?.app == app)))
     }
 
@@ -65,6 +67,12 @@ struct AppTestingHandoff: Codable, Equatable {
         case "failed": return .failed
         default: return nil
         }
+    }
+
+    mutating func acceptReturn(from url: URL, now: Date = Date()) -> Receipt? {
+        guard runnerReturnedAt == nil, let receipt = receipt(from: url, now: now) else { return nil }
+        if receipt == .returned { runnerReturnedAt = now }
+        return receipt
     }
 }
 

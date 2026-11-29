@@ -94,6 +94,86 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testTestingHandoffOpensOnlyAfterAuthenticationAndApprovesOnMatchingReturn() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let id = UUID().uuidString.lowercased()
+        let item = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
+        var handoff = AppTestingHandoff(approval: item, minutes: 30, macID: "installation-one")
+        var steps: [String] = []
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(request.url?.lastPathComponent, id)
+                steps.append("approve")
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        do {
+            try await center.authorizeTestingHandoff(handoff, authenticate: { _ in false }) {
+                XCTFail("A denied authentication cannot open the runner")
+            }
+            XCTFail("Authentication must precede the runner")
+        } catch ActivityCenter.TestingApprovalError.authenticationFailed {}
+        XCTAssertFalse(center.canLaunchTestingHandoff(handoff))
+        try await center.authorizeTestingHandoff(handoff, authenticate: { _ in
+            XCTAssertFalse(center.canLaunchTestingHandoff(handoff))
+            steps.append("authenticated")
+            return true
+        }) {
+            XCTAssertTrue(center.canLaunchTestingHandoff(handoff))
+            steps.append("runner")
+        }
+        let callback = try XCTUnwrap(URL(string: "swift-sim://app-testing/return?attempt=\(handoff.attempt)&status=ready"))
+        XCTAssertEqual(handoff.acceptReturn(from: callback), .returned)
+        _ = try await center.approveTesting(item, macID: handoff.macID, handoff: handoff, authenticate: { _ in
+            XCTFail("The matched return can use the fresh in-memory authorization")
+            return false
+        }) { XCTAssertEqual($0, .sending) }
+        XCTAssertEqual(steps, ["authenticated", "runner", "approve"])
+    }
+
+    @MainActor
+    func testRestoredRunnerReturnAuthenticatesAndCommitsThePendingApproval() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let id = UUID().uuidString.lowercased()
+        let item = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 10)
+        var handoff = AppTestingHandoff(approval: item, macID: "installation-one")
+        let callback = try XCTUnwrap(URL(string: "swift-sim://app-testing/return?attempt=\(handoff.attempt)&status=ready"))
+        XCTAssertEqual(handoff.acceptReturn(from: callback), .returned)
+        let restored = try JSONDecoder().decode(AppTestingHandoff.self, from: JSONEncoder().encode(handoff))
+        XCTAssertNotNil(restored.runnerReturnedAt)
+        var steps: [String] = []
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(request.url?.lastPathComponent, id)
+                steps.append("approve")
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            if request.url?.lastPathComponent == id {
+                steps.append("pending")
+                let requestObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item))
+                let data = try JSONSerialization.data(withJSONObject: ["macID": "installation-one", "request": requestObject, "maximumSeconds": 3600])
+                return (data, self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        XCTAssertFalse(center.canLaunchTestingHandoff(restored))
+        _ = try await center.approveTesting(item, macID: restored.macID, retry: true, handoff: restored, authenticate: { _ in
+            steps.append("authenticated")
+            return true
+        }) { _ in }
+        XCTAssertEqual(steps, ["pending", "authenticated", "approve"])
+    }
+
+    @MainActor
     func testTestingApprovalRejectsAnExpiredRequestOrAChangedPairing() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }

@@ -8,11 +8,13 @@ import AppKit
 #endif
 
 /// Rendering only. Native receipts and the choreography own completion.
-struct SwiftSimReloadRenderInput {
+struct SwiftSimReloadRenderInput: Sendable {
     let state: SwiftSimDeliveryFeedbackState
     let cornerRadius: CGFloat
     let lightAppearance: Bool
     let active: Bool
+    var frozenImage: CGImage? = nil
+
     /// macOS provides its own capture for its window-local effect.
     var prepareSnapshot: Bool { state.phase == .refreshed }
 }
@@ -289,15 +291,21 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     private var resources: SwiftSimReloadGPUResources?
     private var queue: MTLCommandQueue?
     private var emptyTexture: MTLTexture?
+    private var preEditTexture: MTLTexture?
+    private var preEditImage: CGImage?
     private var timeline = SwiftSimReloadVisualTimeline()
-    private var ready = false, done = false, running = false
     private var reportedApplySequence: Int?
+    private var ready = false, done = false, running = false
+    private var drawableID = 0
+    private var inFlightID: Int?
+    private var misses = 0
     private var uniforms = [SIMD4<Float>](repeating: .zero, count: 15)
-    private let inFlight = DispatchSemaphore(value: 2)
     private let finished: @Sendable () -> Void
+    private let unavailable: @Sendable () -> Void
 
-    init(layer: CAMetalLayer, finished: @escaping @Sendable () -> Void) {
-        metalLayer = layer; self.finished = finished
+    init(layer: CAMetalLayer, finished: @escaping @Sendable () -> Void,
+         unavailable: @escaping @Sendable () -> Void) {
+        metalLayer = layer; self.finished = finished; self.unavailable = unavailable
     }
 
     func configure(resources: SwiftSimReloadGPUResources, queue: MTLCommandQueue, empty: MTLTexture) {
@@ -305,7 +313,25 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     }
 
     func update(_ input: SwiftSimReloadRenderInput, size: CGSize) {
-        lock.withLock { self.input = input; self.size = size }
+        let image = input.frozenImage
+        let device = lock.withLock { () -> MTLDevice? in
+            self.input = input; self.size = size
+            guard let image, image !== preEditImage, let device = resources?.device else { return nil }
+            preEditImage = image
+            preEditTexture = nil
+            return device
+        }
+        guard let image, let device else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let texture = SwiftSimReloadRipple.texture(from: image, device: device)
+            guard let self else { return }
+            let failed = self.lock.withLock {
+                guard self.preEditImage === image, self.running || self.input != nil else { return false }
+                self.preEditTexture = texture
+                return texture == nil
+            }
+            if failed { self.unavailable() }
+        }
     }
 
     func start() {
@@ -329,73 +355,87 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
 
     @objc private func tick(_: CADisplayLink) {
         lock.lock()
-        guard running, !done, let input, input.active, size.width > 0, size.height > 0,
-              let resources, let queue, let emptyTexture, inFlight.wait(timeout: .now()) == .success else { lock.unlock(); return }
-        let sample = timeline.sampled(at: ProcessInfo.processInfo.systemUptime, ready: ready, state: input.state)
-        timeline = sample.timeline
-        let frame = sample.frame
-        SwiftSimReloadShader.fill(&uniforms, size: size, input: input, frame: frame, elapsed: timeline.elapsed,
-            hasCapture: false)
-        let requestID = input.state.requestID
-        let digest = input.state.patchDigest
-        let sequence = input.state.sequence
-        let reportApplyFrame = input.state.phase == .applying && frame.auraOpacity > 0.1 && reportedApplySequence != sequence
-        let values = uniforms
+        guard running, !done, inFlightID == nil, let input, input.active,
+              size.width > 0, size.height > 0, let resources, let queue, let emptyTexture else { lock.unlock(); return }
+        drawableID += 1
+        let id = drawableID
+        inFlightID = id
+        let size = self.size
+        let capture = preEditTexture
+        let hasCapture = capture != nil
+        let ready = self.ready
+        let timeline = self.timeline
         lock.unlock()
 
-        guard let drawable = metalLayer.nextDrawable(), let command = queue.makeCommandBuffer() else { inFlight.signal(); return }
+        guard let drawable = metalLayer.nextDrawable(), let command = queue.makeCommandBuffer() else {
+            retire(id, sample: nil, input: input, hasCapture: hasCapture)
+            return
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { inFlight.signal(); return }
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
+            retire(id, sample: nil, input: input, hasCapture: hasCapture)
+            return
+        }
+        let sample = timeline.sampled(at: ProcessInfo.processInfo.systemUptime,
+            ready: ready && hasCapture, state: input.state)
+        let texture = SwiftSimReloadShader.fillPhoneFrame(&uniforms, size: size, input: input,
+            frame: sample.frame, elapsed: sample.timeline.elapsed, capture: capture, fallback: emptyTexture)
         encoder.setRenderPipelineState(resources.pipeline)
-        values.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-        encoder.setFragmentTexture(emptyTexture, index: 0)
+        uniforms.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+        encoder.setFragmentTexture(texture, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
-        let semaphore = inFlight
-        lock.withLock { done = frame.finished }
-        let finalFrame = frame.finished
-        let applyFramePresented: @Sendable () -> Void = { [weak self] in
-            guard let self, self.lock.withLock({
-                guard self.running, self.input?.state.sequence == sequence,
-                      self.reportedApplySequence != sequence else { return false }
-                self.reportedApplySequence = sequence
-                return true
-            }) else { return }
-            NotificationCenter.default.post(name: Notification.Name("SWIFT_SIM_LIVE_APPLY_FRAME_PRESENTED"),
-                object: nil, userInfo: ["request_id": requestID, "patch_digest": digest, "sequence": sequence])
-        }
-        command.addCompletedHandler { [weak self] command in
-            semaphore.signal()
-            self?.lock.withLock {
-                if command.status == .completed { self?.ready = true }
-                else if finalFrame { self?.done = false }
-            }
-        }
+
+        // Commit visual time only for a frame the display accepted. The
+        // simulator exposes only the command-completion equivalent.
         #if targetEnvironment(simulator)
-        // Simulator Metal exposes completion but no drawable presentation callback.
-        if finalFrame || reportApplyFrame {
-            command.addCompletedHandler { [finished] command in
-                guard command.status == .completed else { return }
-                if finalFrame { finished() } else { applyFramePresented() }
-            }
+        command.addCompletedHandler { [weak self] command in
+            self?.retire(id, sample: command.status == .completed ? sample : nil, input: input, hasCapture: hasCapture)
         }
         #else
-        if finalFrame || reportApplyFrame {
-            drawable.addPresentedHandler { [weak self] drawable in
-                if drawable.presentedTime > 0 {
-                    if finalFrame { self?.finished() } else { applyFramePresented() }
-                } else if finalFrame {
-                    self?.lock.withLock { self?.done = false }
-                }
-            }
+        command.addCompletedHandler { [weak self] command in
+            if command.status != .completed { self?.retire(id, sample: nil, input: input, hasCapture: hasCapture) }
+        }
+        drawable.addPresentedHandler { [weak self] drawable in
+            self?.retire(id, sample: drawable.presentedTime > 0 ? sample : nil, input: input, hasCapture: hasCapture)
         }
         #endif
         command.present(drawable)
         command.commit()
+    }
+
+    private func retire(_ id: Int, sample: (timeline: SwiftSimReloadVisualTimeline, frame: SwiftSimReloadVisualTimeline.Frame)?,
+                        input: SwiftSimReloadRenderInput, hasCapture: Bool) {
+        lock.lock()
+        guard running, inFlightID == id else { lock.unlock(); return }
+        inFlightID = nil
+        guard let sample else {
+            timeline = timeline.paused(at: ProcessInfo.processInfo.systemUptime)
+            misses += 1
+            let failed = input.state.phase == .refreshed && misses >= 4
+            if failed { done = true }
+            lock.unlock()
+            if failed { unavailable() }
+            return
+        }
+        ready = true
+        misses = 0
+        timeline = sample.timeline
+        let sequence = input.state.sequence
+        let reportApply = hasCapture && input.state.phase == .applying
+            && self.input?.state.sequence == sequence && reportedApplySequence != sequence
+        if reportApply { reportedApplySequence = sequence }
+        done = sample.frame.finished
+        lock.unlock()
+        if reportApply {
+            NotificationCenter.default.post(name: Notification.Name("SWIFT_SIM_LIVE_APPLY_FRAME_PRESENTED"),
+                object: nil, userInfo: ["request_id": input.state.requestID, "patch_digest": input.state.patchDigest, "sequence": sequence])
+        }
+        if sample.frame.finished { finished() }
     }
 }
 
@@ -416,7 +456,8 @@ final class SwiftSimReloadLayerView: UIView {
         metal.pixelFormat = .bgra8Unorm; metal.isOpaque = false; metal.framebufferOnly = true
         metal.maximumDrawableCount = 3
         renderer = SwiftSimReloadBackgroundRenderer(layer: metal,
-            finished: { [weak self] in Task { @MainActor in self?.finished?() } })
+            finished: { [weak self] in Task { @MainActor in self?.finished?() } },
+            unavailable: { [weak self] in Task { @MainActor in self?.unavailable?() } })
         compilation = Task { [weak self] in
             let resources = await SwiftSimReloadGPUCache.compilation.value
             guard !Task.isCancelled, let self else { return }
@@ -487,15 +528,19 @@ struct SwiftSimReloadProceduralFeedback: NSViewRepresentable {
 /// color anchors, a noise-deformed edge, and distance-delayed damped refraction.
 /// Runtime compilation keeps CLI SwiftPM and Xcode on the same Debug-only source.
 enum SwiftSimReloadShader {
+    static let revealSoftness: Float = 56
+
     /// Per-frame uniforms, computed once per frame rather than per fragment.
     static func fill(_ uniforms: inout [SIMD4<Float>], size: CGSize, input: SwiftSimReloadRenderInput,
-                     frame: SwiftSimReloadVisualTimeline.Frame, elapsed: Double, hasCapture: Bool) {
+                     frame: SwiftSimReloadVisualTimeline.Frame, elapsed: Double, hasCapture: Bool, preEdit: Bool = false) {
         uniforms[0] = SIMD4(Float(size.width), Float(size.height), Float(input.cornerRadius), Float(elapsed))
-        let waveTime = frame.waveProgress.map { Float($0 * SwiftSimReloadVisualTimeline.waveDuration) } ?? -1
-        uniforms[1] = SIMD4(Float(frame.auraOpacity), waveTime, Float(SwiftSimReloadVisualTimeline.waveDuration), input.lightAppearance ? 1 : 0)
+        // With a pre-edit picture the ripple front alone fades the glow.
+        let aura = preEdit && hasCapture && (frame.waveProgress != nil) && !frame.finished ? 1 : frame.auraOpacity
+        uniforms[1] = SIMD4(Float(aura), (frame.waveProgress != nil) ? Float((frame.waveProgress ?? 0) * SwiftSimReloadVisualTimeline.waveDuration) : -1,
+            Float(SwiftSimReloadVisualTimeline.waveDuration), input.lightAppearance ? 1 : 0)
         uniforms[2] = SIMD4(Float(SwiftSimReloadRipple.amplitude), Float(SwiftSimReloadRipple.frequency),
-            Float(SwiftSimReloadRipple.decay), hasCapture ? 1 : 0)
-        uniforms[3] = SIMD4(Float(frame.orbit), 0, 0, 0)
+            Float(SwiftSimReloadRipple.decay), hasCapture ? (preEdit ? 2 : 1) : 0)
+        uniforms[3] = SIMD4(revealProgress(for: frame), revealSoftness, 0, 0)
         let time = Float(elapsed)
         let burst = exp(-time * 1.6)
         for index in 0..<11 {
@@ -506,11 +551,22 @@ enum SwiftSimReloadShader {
         }
     }
 
+    static func revealProgress(for frame: SwiftSimReloadVisualTimeline.Frame) -> Float {
+        (frame.waveProgress != nil) ? 1 : min(Float(1).nextDown, Float(frame.reveal))
+    }
+
+    static func fillPhoneFrame(_ uniforms: inout [SIMD4<Float>], size: CGSize, input: SwiftSimReloadRenderInput,
+                               frame: SwiftSimReloadVisualTimeline.Frame, elapsed: Double,
+                               capture: MTLTexture?, fallback: MTLTexture) -> MTLTexture {
+        fill(&uniforms, size: size, input: input, frame: frame, elapsed: elapsed, hasCapture: capture != nil, preEdit: true)
+        return capture ?? fallback
+    }
+
     static let source = #"""
     #include <metal_stdlib>
     using namespace metal;
     struct Varying { float4 position [[position]]; float2 uv; };
-    struct Uniforms { float4 geometry; float4 animation; float4 ripple; float4 motion; float4 anchors[11]; };
+    struct Uniforms { float4 geometry; float4 animation; float4 ripple; float4 reveal; float4 anchors[11]; };
     vertex Varying reloadVertex(uint id [[vertex_id]]) {
         float2 p = id == 0 ? float2(-1, -1) : (id == 1 ? float2(3, -1) : float2(-1, 3));
         return {float4(p, 0, 1), float2(p.x * .5 + .5, .5 - p.y * .5)};
@@ -526,7 +582,7 @@ enum SwiftSimReloadShader {
         return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
     }
     // Closest perimeter position, clockwise from top center. The same shader
-    // draws the light and its moving highlight around the edge.
+    // draws the light and its soft trailing reveal; no separately updated mask.
     float perimeterPosition(float2 p, float2 size, float r) {
         float arc = r * 1.57079632679;
         float a = size.x * .5 - r, b = size.y - 2 * r, c = size.x - 2 * r;
@@ -545,10 +601,14 @@ enum SwiftSimReloadShader {
         }
         return right ? a + arc + p.y - r : a + 3 * arc + b + c + size.y - r - p.y;
     }
-    float orbitBrightness(float2 p, float2 size, float radius, float orbit) {
+    float revealOpacity(float2 p, float2 size, float radius, float progress, float softness) {
+        if (progress <= 0) return 0;
+        if (progress >= 1) return 1;
         float length = 2 * (size.x + size.y - 4 * radius) + 6.28318530718 * radius;
-        float position = perimeterPosition(p, size, radius) / length;
-        return .28 + .72 * pow(.5 + .5 * cos(6.28318530718 * (position - orbit)), 3.0);
+        float behindHead = progress * length - perimeterPosition(p, size, radius);
+        // Feather only behind the actual head, never across the waiting gap.
+        float feather = min(softness, max(.5, (1 - progress) * length * .5));
+        return smoothstep(0.0, feather, behindHead);
     }
     fragment float4 reloadFragment(Varying v [[stage_in]], constant Uniforms &u [[buffer(0)]],
                                    texture2d<float> snapshot [[texture(0)]]) {
@@ -560,12 +620,10 @@ enum SwiftSimReloadShader {
         if (edge < -150 && waveTime < 0) return float4(0);
         float4 result = float4(0);
         float3 teal = float3(.0, .48, .43);
-        // The ring travels to the far edge before the cover releases.
-        float travelDuration = max(.2, u.animation.z - (u.ripple.w < .5 ? .16 : 1.0));
-        float frontSpeed = length(float2(size.x * .5, size.y - 5)) / travelDuration;
-        // During the ripple the glow washes away behind the front.
+        // During the ripple the glow washes away behind the front, with the reveal.
         float aura = u.animation.x;
         if (waveTime >= 0) {
+            float frontSpeed = length(float2(size.x * .5, size.y - 5)) / max(.2, u.animation.z - 1.0);
             aura *= 1 - smoothstep(0.0, .18, waveTime - length(p - float2(size.x * .5, 5)) / frontSpeed);
         }
         if (aura > .001 && edge > -150) {
@@ -580,7 +638,7 @@ enum SwiftSimReloadShader {
         float mid = (1 - smoothstep(0.0, 16.0, distance)) * .55;
         float bloom = (1 - smoothstep(0.0, 34.0, distance)) * .30;
         float alpha = saturate(core + mid + bloom) * aura
-            * orbitBrightness(p, size, u.geometry.z, u.motion.x);
+            * revealOpacity(p, size, u.geometry.z, u.reveal.x, u.reveal.y);
         for (int i = 0; i < 11; ++i) {
             float weight = saturate(1 - length(p - u.anchors[i].xy) / (max(size.x, size.y) * .56));
             weight = weight * weight * (3 - 2 * weight);
@@ -592,14 +650,17 @@ enum SwiftSimReloadShader {
         float3 glow = teal * shimmer * (1 + burst * .10);
         result = float4(glow * alpha, alpha);
         }
-        if (waveTime >= 0) {
+        if (waveTime >= 0 && u.reveal.x >= 1) {
             float2 radial = p - float2(size.x * .5, 5);
             float distanceFromOrigin = length(radial);
-            float age = waveTime - distanceFromOrigin / frontSpeed;
+            float travel = length(float2(size.x * .5, size.y - 5));
+            float speed = travel / max(.2, u.animation.z - 1.0);
+            float age = waveTime - distanceFromOrigin / speed;
             if (age > 0 && age < 1.0 && u.ripple.w < .5) {
-                // A luminous ring provides feedback when no image is available.
+                // No captured image (iOS): a luminous ring rides the front and
+                // the held pre-edit frame's mask performs the reveal under it.
                 float ring = smoothstep(0.0, .025, age) * (1 - smoothstep(.025, .16, age));
-                float fade = 1 - smoothstep(.92, 1.0, waveTime / u.animation.z);
+                float fade = 1 - smoothstep(.75, 1.0, waveTime / max(.2, u.animation.z - 1.0));
                 float a = ring * .6 * fade;
                 result = float4(float3(.0, .92, .72) * a, a) + result * (1 - a);
             } else if (age > 0 && age < 1.0) {
@@ -612,7 +673,9 @@ enum SwiftSimReloadShader {
                 float4 sample = snapshot.sample(linearSampler, sampleUV);
                 // Return sampled pixels to their original positions before
                 // fading them, so a displaced copy never ghosts over live text.
-                float waveAlpha = 1 - smoothstep(.85, 1.0, age);
+                // A pre-edit image bends at the front and washes away quickly,
+                // uncovering the new screen just behind the crest.
+                float waveAlpha = u.ripple.w > 1.5 ? 1 - smoothstep(.12, .42, age) : 1 - smoothstep(.85, 1.0, age);
                 float highlight = displacement / u.ripple.x;
                 float3 refracted = max(float3(0), sample.rgb + highlight * float3(.10, .15, .14));
                 waveAlpha *= sample.a;

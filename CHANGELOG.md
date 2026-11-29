@@ -4,6 +4,11 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.17 - 2026-11-29
+
+- Restore the original clockwise glow and refracting hot reload ripple.
+- Start the sweep after the patch is confirmed and reveal the update after the ripple.
+
 ## 0.6.16 - 2026-11-29
 
 - Start the hot reload glow when the patch reaches the iPhone.
