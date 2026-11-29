@@ -14,7 +14,7 @@ private enum OriginalReloadFrames {
 
     enum Failure: Error { case unavailable }
 
-    static func render(device: MTLDevice, uniforms: [[SIMD4<Float>]]) throws -> Data {
+    static func render(device: MTLDevice, frames: (MTLTexture, MTLTexture) -> [([SIMD4<Float>], MTLTexture)]) throws -> Data {
         let library = try device.makeLibrary(source: SwiftSimReloadShader.source, options: nil)
         let pipeline = MTLRenderPipelineDescriptor()
         pipeline.vertexFunction = library.makeFunction(name: "reloadVertex")
@@ -30,6 +30,7 @@ private enum OriginalReloadFrames {
         picture.storageMode = .shared
         picture.usage = .shaderRead
         guard let output = device.makeTexture(descriptor: target), let image = device.makeTexture(descriptor: picture),
+              let empty = device.makeTexture(descriptor: picture),
               let queue = device.makeCommandQueue() else { throw Failure.unavailable }
         let rectangle = MTLRegionMake2D(0, 0, columns, rows)
         let byteCount = columns * rows * 4
@@ -42,8 +43,8 @@ private enum OriginalReloadFrames {
             }
         }
         image.replace(region: rectangle, mipmapLevel: 0, withBytes: pattern, bytesPerRow: columns * 4)
-        var frames = Data()
-        for frame in uniforms {
+        var result = Data()
+        for (frame, texture) in frames(image, empty) {
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = output
             pass.colorAttachments[0].loadAction = .clear
@@ -52,7 +53,7 @@ private enum OriginalReloadFrames {
                   let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.unavailable }
             encoder.setRenderPipelineState(state)
             frame.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-            encoder.setFragmentTexture(image, index: 0)
+            encoder.setFragmentTexture(texture, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
             command.commit()
@@ -60,9 +61,9 @@ private enum OriginalReloadFrames {
             guard command.status == .completed else { throw Failure.unavailable }
             var pixels = [UInt8](repeating: 0, count: byteCount)
             output.getBytes(&pixels, bytesPerRow: columns * 4, from: rectangle, mipmapLevel: 0)
-            frames.append(contentsOf: pixels)
+            result.append(contentsOf: pixels)
         }
-        return frames
+        return result
     }
 }
 
@@ -80,23 +81,23 @@ func progressAndRefractingRippleMatchOriginalPhoneFrames() throws {
         patchDigest: String(repeating: "a", count: 64), baselineRevision: 0,
         sequence: 4, phase: .refreshed, revision: 1)
     let input = SwiftSimReloadRenderInput(state: state, cornerRadius: 55, lightAppearance: false, active: true)
-    var timeline = SwiftSimReloadVisualTimeline()
-    var rendered: [[SIMD4<Float>]] = []
-    var tick = 0
-    for time in OriginalReloadFrames.times {
-        let target = Int((time * 60).rounded())
-        var sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: state)
-        while tick < target {
-            tick += 1
-            sample = sample.timeline.sampled(at: Double(tick) / 60, ready: true, state: state)
+    let actual = try OriginalReloadFrames.render(device: device) { capture, fallback in
+        var timeline = SwiftSimReloadVisualTimeline()
+        var tick = 0
+        return OriginalReloadFrames.times.map { time in
+            let target = Int((time * 60).rounded())
+            var sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: state)
+            while tick < target {
+                tick += 1
+                sample = sample.timeline.sampled(at: Double(tick) / 60, ready: true, state: state)
+            }
+            timeline = sample.timeline
+            var uniforms = [SIMD4<Float>](repeating: .zero, count: 15)
+            let texture = SwiftSimReloadShader.fillPhoneFrame(&uniforms, size: OriginalReloadFrames.size,
+                input: input, frame: sample.frame, elapsed: timeline.elapsed, capture: capture, fallback: fallback)
+            return (uniforms, texture)
         }
-        timeline = sample.timeline
-        var uniforms = [SIMD4<Float>](repeating: .zero, count: 15)
-        SwiftSimReloadShader.fill(&uniforms, size: OriginalReloadFrames.size, input: input,
-            frame: sample.frame, elapsed: timeline.elapsed, hasCapture: true, preEdit: true)
-        rendered.append(uniforms)
     }
-    let actual = try OriginalReloadFrames.render(device: device, uniforms: rendered)
     let reference = try Data(contentsOf: #require(Bundle.module.url(forResource: "iphone-v0.6.13", withExtension: "bgra")))
     try #require(actual.count == reference.count)
     let bytesPerFrame = OriginalReloadFrames.columns * OriginalReloadFrames.rows * 4

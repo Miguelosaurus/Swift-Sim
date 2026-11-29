@@ -91,8 +91,9 @@ swift-sim app-control open --app <bundle-id> --request <request-id>
 
 The phone notification identifies the app and offers **Allow Testing**. A
 normal tap opens Swift Sim's confirmation. The notification action starts the
-same flow. After the testing app returns, confirm with Face ID, Touch ID or
-your iPhone passcode to send approval to the Mac. A push receipt, a link or a
+same flow. Confirm with Face ID, Touch ID or your iPhone passcode in Swift Sim
+before it opens the testing app. Swift Sim sends approval to the Mac after the
+testing app returns. A push receipt, a link or a
 callback alone grants no input. The helper verifies the current Mac pairing,
 selected notification registration, app and request before admitting a session.
 Requests expire after five minutes and are consumed once. Approval retries are

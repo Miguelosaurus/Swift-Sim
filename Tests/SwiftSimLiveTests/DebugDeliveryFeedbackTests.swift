@@ -83,6 +83,17 @@ func rippleStartsAtZeroAfterReceiptAndNeverSkipsThroughAStall() {
     #expect(completed)
 }
 
+@Test
+func unavailableDrawablesCannotConsumeTheSweepOrReachTheTerminalFrame() {
+    let confirmed = state(.refreshed)
+    var timeline = SwiftSimReloadVisualTimeline().sampled(at: 0, ready: true, state: confirmed).timeline
+    for tick in 1...1_800 { timeline = timeline.paused(at: Double(tick) / 60) }
+    #expect(timeline.elapsed == 0)
+    let recovered = timeline.sampled(at: 30 + 1.0 / 60, ready: true, state: confirmed)
+    #expect(abs(recovered.frame.reveal - 1.0 / 60) < 0.000001)
+    #expect(recovered.frame.waveProgress == nil && !recovered.frame.finished)
+}
+
 @Test @MainActor
 func lateReceiptCanReplaceAnUnconfirmedPresentationWithoutReplayingThePatch() {
     let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: { nil })
@@ -281,6 +292,29 @@ func aSecondAdmittedEditDoesNotUncoverTheFirstEditMidRipple() {
     observer.receive(receipt(second, 6))
     observer.finishPresentation(requestID: second, sequence: 6)
     #expect(!observer.hasHeldFrame && releases == 1)
+}
+
+@MainActor
+@Test
+func aRendererFailureReleasesOnlyTheConfirmedCoverAndLeavesUpdatedStatusVisible() {
+    let id = UUID().uuidString
+    var releases = 0
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: { { releases += 1 } })
+    observer.receive(event(id, 1, "receiving"))
+    observer.receive(event(id, 2, "applying"))
+    observer.discardCover(requestID: id, sequence: 2)
+    #expect(observer.hasHeldFrame)
+    var receipt = event(id, 3, "refreshed")
+    receipt["applied"] = true
+    receipt["dynamic_replacements"] = 1
+    receipt["refresh_acknowledged"] = true
+    receipt["revision"] = 5
+    observer.receive(receipt)
+    observer.discardCover(requestID: id, sequence: 2)
+    #expect(observer.hasHeldFrame)
+    observer.discardCover(requestID: id, sequence: 3)
+    #expect(!observer.hasHeldFrame && releases == 1)
+    #expect(observer.presentation?.phase == .refreshed)
 }
 
 @MainActor
