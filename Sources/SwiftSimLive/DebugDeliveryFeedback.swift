@@ -108,6 +108,9 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     #endif
 
     var hasHeldFrame: Bool { releaseFrame != nil }
+    #if os(iOS)
+    var frozenImage: CGImage? { overlay?.frozenImage }
+    #endif
 
     init(center: NotificationCenter = .default, holdFrame: (@MainActor () -> (() -> Void)?)? = nil) {
         #if os(iOS)
@@ -196,34 +199,33 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     }
 }
 
-/// Render time drives an indeterminate light while the phone works. Only the
-/// bound native receipt starts the ripple. A late frame cannot skip the wave.
+/// The original one-second sweep for a fast receipt, followed by the original
+/// ripple. Start the clock only when the patch is proven and the image is ready.
 struct SwiftSimReloadVisualTimeline {
+    static let sweepDuration = 1.0
     static let waveDuration = 2.1
-    static let orbitDuration = 1.8
 
     struct Frame {
-        let orbit: CGFloat
+        let reveal: CGFloat
         let waveProgress: CGFloat?
         let auraOpacity: Double
-
         var finished: Bool { waveProgress == 1 }
     }
 
     private var lastWallTime: TimeInterval?
-    private var waveStartedAt: TimeInterval?
+    private var started = false
     private(set) var elapsed = 0.0
 
     func sampled(at now: TimeInterval, ready: Bool, state: SwiftSimDeliveryFeedbackState) -> (timeline: Self, frame: Frame) {
         var next = self
         next.lastWallTime = now
-        if ready, state.phase != .preparing {
-            next.elapsed += min(max(0, now - (lastWallTime ?? now)), 1.0 / 15)
-            if state.phase == .refreshed && next.waveStartedAt == nil { next.waveStartedAt = next.elapsed }
+        if ready, state.phase == .refreshed {
+            if started { next.elapsed += min(max(0, now - (lastWallTime ?? now)), 1.0 / 15) }
+            next.started = true
         }
-        let wave = next.waveStartedAt.map { min(1, (next.elapsed - $0) / Self.waveDuration) }
-        let orbit = next.elapsed.truncatingRemainder(dividingBy: Self.orbitDuration) / Self.orbitDuration
-        return (next, Frame(orbit: orbit, waveProgress: wave.map { CGFloat($0) },
+        let position = next.elapsed / Self.sweepDuration
+        let wave = position >= 1 ? min(1, (next.elapsed - Self.sweepDuration) / Self.waveDuration) : nil
+        return (next, Frame(reveal: min(1, position), waveProgress: wave.map { CGFloat($0) },
             auraOpacity: min(1, next.elapsed / 0.2) * max(0, 1 - (wave ?? 0) * 2)))
     }
 }
@@ -257,10 +259,30 @@ struct SwiftSimReloadPerimeter: Shape {
 
 /// Clips the glow at its actual perimeter position. Rounded stroke end caps
 /// and blur would otherwise bridge the waiting gap before it really closes.
+struct SwiftSimReloadReveal: Shape {
+    var progress: CGFloat
+    let cornerRadius: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard progress > 0 else { return Path() }
+        guard progress < 1 else { return Path(rect) }
+        var path = SwiftSimReloadPerimeter(cornerRadius: cornerRadius)
+            .path(in: rect).trimmedPath(from: 0, to: progress)
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.closeSubpath()
+        return path
+    }
+}
+
 /// Flowing edge light, rather than a progress-track stroke. Drawing is scoped
 /// to this temporary overlay and never samples or copies the host view.
 struct SwiftSimReloadAura: View {
-    let orbit: CGFloat
+    var reveal: CGFloat
     let cornerRadius: CGFloat
     let failed: Bool
     let reduceMotion: Bool
@@ -281,7 +303,7 @@ struct SwiftSimReloadAura: View {
                 let shading = GraphicsContext.Shading.conicGradient(
                     Gradient(colors: palette + [palette[0]]),
                     center: CGPoint(x: size.width / 2, y: size.height / 2),
-                    angle: .radians(orbit * 2 * .pi))
+                    angle: .radians(time * 0.46))
                 if reduceTransparency {
                     context.stroke(path, with: shading, style: StrokeStyle(lineWidth: 7))
                 } else {
@@ -315,6 +337,9 @@ struct SwiftSimReloadAura: View {
                     context.stroke(path, with: shading, style: StrokeStyle(lineWidth: 2))
                 }
             }
+        }
+        .mask {
+            SwiftSimReloadReveal(progress: reveal, cornerRadius: cornerRadius).fill(.white)
         }
     }
 
@@ -386,6 +411,7 @@ struct SwiftSimDeliveryFeedbackEffect: View {
     let state: SwiftSimDeliveryFeedbackState
     var onFinished: () -> Void = {}
     var canRipple = true
+    var frozenImage: CGImage? = nil
     var activeOverride: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -412,7 +438,7 @@ struct SwiftSimDeliveryFeedbackEffect: View {
                 GeometryReader { _ in
                     SwiftSimReloadProceduralFeedback(input: SwiftSimReloadRenderInput(
                         state: state, cornerRadius: cornerRadius,
-                        lightAppearance: colorScheme == .light, active: active),
+                        lightAppearance: colorScheme == .light, active: active, frozenImage: frozenImage),
                         onUnavailable: { proceduralAvailable = false }, onFinished: onFinished)
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
@@ -473,7 +499,7 @@ struct SwiftSimDeliveryFeedbackEffect: View {
     }
 
     @ViewBuilder private func fallback(frame: SwiftSimReloadVisualTimeline.Frame, corner: CGFloat) -> some View {
-        SwiftSimReloadAura(orbit: frame.orbit,
+        SwiftSimReloadAura(reveal: reduceMotion || state.phase == .failed ? 1 : frame.reveal,
             cornerRadius: corner, failed: state.phase == .failed,
             reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
             active: active && frame.auraOpacity > 0)
@@ -529,6 +555,7 @@ struct SwiftSimReloadWindowShape: UIViewRepresentable {
 private final class SwiftSimDeliveryFeedbackWindow {
     private var window: UIWindow?
     private var host: UIViewController?
+    private(set) var frozenImage: CGImage?
 
     private var sourceWindow: UIWindow? {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -540,15 +567,27 @@ private final class SwiftSimDeliveryFeedbackWindow {
     func holdFrame() -> (() -> Void)? {
         guard !UIAccessibility.isReduceMotionEnabled, let source = sourceWindow,
               !source.isHidden, !source.bounds.isEmpty, source.layer.presentation() != nil,
-              let snapshot = source.snapshotView(afterScreenUpdates: false),
               let window = prepareWindow(source),
               let container = window.rootViewController?.view else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = SwiftSimReloadRipple.snapshotScale(size: source.bounds.size, nativeScale: source.traitCollection.displayScale)
+        format.preferredRange = .standard
+        var drew = false
+        let image = UIGraphicsImageRenderer(size: source.bounds.size, format: format).image { _ in
+            drew = source.drawHierarchy(in: CGRect(origin: .zero, size: source.bounds.size), afterScreenUpdates: false)
+        }
+        guard drew, let picture = image.cgImage else { return nil }
+        let snapshot = UIImageView(image: image)
         snapshot.isUserInteractionEnabled = false
         snapshot.accessibilityElementsHidden = true
         snapshot.frame = container.bounds
         snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.insertSubview(snapshot, at: 0)
-        return { snapshot.removeFromSuperview() }
+        frozenImage = picture
+        return { [weak self] in
+            snapshot.removeFromSuperview()
+            self?.frozenImage = nil
+        }
     }
 
     func show(_ observer: SwiftSimDeliveryFeedbackObserver) {
@@ -601,7 +640,7 @@ private struct SwiftSimDeliveryFeedbackOverlay: View {
             if let state = observer.presentation {
                 SwiftSimDeliveryFeedbackEffect(state: state,
                     onFinished: { observer.finishPresentation(requestID: state.requestID, sequence: state.sequence) },
-                    canRipple: observer.hasHeldFrame, activeOverride: active)
+                    canRipple: observer.hasHeldFrame, frozenImage: observer.frozenImage, activeOverride: active)
                     .id(state.requestID)
             }
         }

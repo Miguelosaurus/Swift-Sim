@@ -29,7 +29,8 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftSimLiveTests",
-            dependencies: ["SwiftSimLive"]
+            dependencies: ["SwiftSimLive"],
+            resources: [.process("Fixtures")]
         ),
     ]
 )

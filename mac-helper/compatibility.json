@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.6.16",
+  "version": "0.6.17",
   "helper": {
     "protocol": 1,
     "capabilities": [
@@ -21,7 +21,7 @@
     "executable": "InjectionNext"
   },
   "sdk": {
-    "version": "0.6.16",
+    "version": "0.6.17",
     "enginePackageVersion": "0.5.12",
     "engineRevision": "6a4660193926d341a7f2cb8e48cb7e76c4608d6b",
     "capabilities": [
@@ -33,6 +33,6 @@
     ]
   },
   "agents": {
-    "version": "0.6.16"
+    "version": "0.6.17"
   }
 }

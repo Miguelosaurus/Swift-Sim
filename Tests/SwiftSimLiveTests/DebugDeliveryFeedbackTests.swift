@@ -40,26 +40,24 @@ private func state(_ phase: SwiftSimDeliveryFeedbackState.Phase) -> SwiftSimDeli
 }
 
 @Test
-func clockStartsOnPhoneAdmissionAndThePendingLightKeepsMoving() {
+func preparationAndApplicationConsumeNoneOfTheOriginalSweep() {
     var timeline = SwiftSimReloadVisualTimeline()
-    let preparing = state(.preparing)
-    let receiving = state(.receiving)
-    for tick in 0..<3_600 {
-        let sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: preparing)
-        #expect(sample.frame.auraOpacity == 0 && sample.frame.waveProgress == nil)
-        timeline = sample.timeline
-    }
-    var previous: CGFloat?
-    for tick in 3_600..<6_000 {
-        let sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: receiving)
-        if let previous {
-            let change = (sample.frame.orbit - previous + 1).truncatingRemainder(dividingBy: 1)
-            #expect(abs(change - 1 / (60 * SwiftSimReloadVisualTimeline.orbitDuration)) < 0.000001)
+    for phase: SwiftSimDeliveryFeedbackState.Phase in [.preparing, .receiving, .applying, .waitingForRefresh] {
+        for tick in 0..<1_800 {
+            let sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: state(phase))
+            #expect(sample.frame.reveal == 0 && sample.frame.waveProgress == nil)
+            timeline = sample.timeline
         }
-        #expect(sample.frame.waveProgress == nil && !sample.frame.finished)
-        previous = sample.frame.orbit
-        timeline = sample.timeline
     }
+    let refreshed = state(.refreshed)
+    var sample = timeline.sampled(at: 120, ready: true, state: refreshed)
+    #expect(sample.frame.reveal == 0 && sample.frame.waveProgress == nil)
+    for tick in 1...60 {
+        sample = sample.timeline.sampled(at: 120 + Double(tick) / 60, ready: true, state: refreshed)
+        #expect(abs(sample.frame.reveal - Double(tick) / 60) < 0.000001)
+        if tick < 60 { #expect(sample.frame.waveProgress == nil) }
+    }
+    #expect(sample.frame.waveProgress == 0)
 }
 
 @Test
@@ -72,12 +70,12 @@ func rippleStartsAtZeroAfterReceiptAndNeverSkipsThroughAStall() {
         timeline = sample.timeline
     }
     let first = timeline.sampled(at: 103, ready: true, state: confirmed)
-    #expect(first.frame.waveProgress == 0 && !first.frame.finished)
+    #expect(first.frame.reveal == 0 && first.frame.waveProgress == nil)
     let stalled = first.timeline.sampled(at: 110, ready: true, state: confirmed)
-    #expect((stalled.frame.waveProgress ?? 1) < 0.04 && !stalled.frame.finished)
+    #expect(stalled.frame.reveal < 0.07 && stalled.frame.waveProgress == nil)
     timeline = stalled.timeline
     var completed = false
-    for tick in 1...180 {
+    for tick in 1...240 {
         let sample = timeline.sampled(at: 110 + Double(tick) / 60, ready: true, state: confirmed)
         if sample.frame.finished { completed = true; break }
         timeline = sample.timeline
