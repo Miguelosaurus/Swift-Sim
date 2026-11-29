@@ -334,10 +334,10 @@ test("lifecycle enforces preparation and one start", async () => {
 });
 
 test("live wake storms coalesce without blocking the separate notification timer", async () => {
-  const busy = deferred(); let calls = 0, notifications = 0, wake, closes = 0;
+  const busy = deferred(); let calls = 0, notifications = 0, heartbeats = 0, wake, closes = 0;
   const harness = createHarness({ reconcileLiveDeliveries: async () => { calls++; if (calls === 1) await busy.promise; },
     watchLiveDeliveries(callback) { wake = callback; return { refresh() {}, close() { closes++; } }; },
-    reconcileActivity: async () => { notifications++; } });
+    reconcileActivity: async () => { notifications++; }, refreshLiveHeartbeat: async () => { heartbeats++; } });
   const lifecycle = harness.lifecycle(); await lifecycle.prepare(); await lifecycle.start(() => {}); await tick();
   assert.equal(calls, 1); assert.equal(notifications, 1);
   const initialImmediates = harness.immediates.length;
@@ -345,6 +345,8 @@ test("live wake storms coalesce without blocking the separate notification timer
   assert.equal(harness.immediates.length, initialImmediates);
   const notificationTimer = harness.intervals.find(timer => timer.intervalMs === 5000);
   notificationTimer.callback(); await tick(); assert.equal(notifications, 2); assert.equal(calls, 1);
+  harness.intervals.find(timer => timer.intervalMs === 1000).callback();
+  assert.equal(heartbeats, 1); assert.equal(calls, 1);
   busy.resolve(); await tick(); assert.equal(harness.immediates.length, initialImmediates + 1);
   for (let i = 0; i < 1000; i++) wake();
   assert.equal(harness.immediates.length, initialImmediates + 1);
@@ -404,6 +406,7 @@ function createHarness({
   reconcileActivity = undefined,
   stopActivity = undefined,
   reconcileLiveDeliveries = undefined,
+  refreshLiveHeartbeat = undefined,
   watchLiveDeliveries = undefined,
   stopLiveDeliveries = undefined,
   activeBuildTasks = () => [],
@@ -524,6 +527,7 @@ function createHarness({
         reconcileActivity,
         stopActivity,
         reconcileLiveDeliveries,
+        refreshLiveHeartbeat,
         watchLiveDeliveries,
         stopLiveDeliveries,
         activeBuildTasks,

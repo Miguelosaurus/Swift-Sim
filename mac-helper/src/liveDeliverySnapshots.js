@@ -4,7 +4,53 @@ import { compilationStatefulOrigins, normalizeStatefulOrigins } from "./liveStat
 
 export const LIVE_SOURCE_LIMITS = Object.freeze({ files: 32, fileBytes: 1024 * 1024, requestBytes: 8 * 1024 * 1024 });
 const LIMITS = LIVE_SOURCE_LIMITS;
+const PREDECESSOR_RECEIPT_WINDOW_MS = 30_000;
 export function sameBinaryScope(a, b) { return ["project", "scheme", "appIdentity", "binaryIdentity"].every(field => a[field] === b[field]); }
+
+export function projectPollingJournal(journal, now, terminal) {
+  const byId = new Map(journal.records.map(record => [record.requestId, record]));
+  const records = journal.records.map(({ files: _files, desiredSnapshots: _desired, ...record }) => record);
+  const deadlines = records.filter(record => !terminal.has(record.state))
+    .flatMap(record => [record.expiresAt, predecessorRecoveryDeadline(byId.get(record.predecessorRequestId)), ...(record.claim ? [record.claim.expiresAt] : [])]);
+  return { records, statefulOrigins: retainedStatefulOrigins(journal, now), desires: journal.desiredStates.filter(item => !item.revoked).map(({ scope }) => ({ scope })),
+    nextSweepAt: deadlines.length ? Math.min(...deadlines) : Infinity };
+}
+
+export function predecessorRecoveryDeadline(predecessor) {
+  if (predecessor?.state === "uncertain") return predecessor.updatedAt + PREDECESSOR_RECEIPT_WINDOW_MS;
+  if (predecessor?.reasonCode === "QUEUE_PREDECESSOR_UNCONFIRMED") return predecessor.updatedAt;
+  return Infinity;
+}
+
+export function detachCancelledPredecessor(cancelled, records, pending, time) {
+  const changedPaths = new Set(cancelled.files.map(file => file.path));
+  for (const successor of records) {
+    if (successor.predecessorRequestId !== cancelled.requestId || !pending.has(successor.state)) continue;
+    successor.claim = null;
+    successor.preparedPatch = null;
+    successor.updatedAt = time;
+    if (successor.files.some(file => changedPaths.has(file.path))) {
+      successor.state = "failed";
+      successor.reasonCode = "QUEUE_PREDECESSOR_CANCELLED";
+    } else {
+      // Recompile against the remaining chain. A differently sourced prepared
+      // artifact may still include the cancelled source or depend on its API.
+      successor.predecessorRequestId = cancelled.predecessorRequestId;
+      successor.state = "queued";
+      successor.reasonCode = "";
+    }
+  }
+}
+
+export function compilerCacheReferences(journal) {
+  return {
+    records: journal.records.map(({ scope, state }) => ({ scope, state })),
+    // A verified return to the original binary needs no compiler to restore.
+    // Keep its source journal and proof intact; only its cache pin is redundant.
+    desires: journal.desiredStates.filter(item => !item.revoked && item.files.some(file => file.beforeHash !== file.afterHash)).map(({ scope }) => ({ scope })),
+  };
+}
+
 function sha(source) { return createHash("sha256").update(source).digest("hex"); }
 function queueError(code) { return Object.assign(new Error(`Swift Sim live delivery journal: ${code}.`), { code }); }
 

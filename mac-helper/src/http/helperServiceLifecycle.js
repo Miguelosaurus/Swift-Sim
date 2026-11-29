@@ -46,6 +46,7 @@ const SHUTDOWN_BUILD_REASON = "Swift Sim helper is shutting down.";
  *   scheduleDeliveryCleanup(): unknown,
  *   reconcileRequestedBuilds(): Promise<unknown>,
  *   reconcileLiveDeliveries?: (() => Promise<unknown>) | undefined,
+ *   refreshLiveHeartbeat?: (() => Promise<unknown> | undefined) | undefined,
  *   watchLiveDeliveries?: ((wake: () => void) => { refresh(): void, close(): void }) | undefined,
  *   stopLiveDeliveries?: (() => Promise<unknown>) | undefined,
  *   reconcileActivity?: (() => Promise<unknown>) | undefined,
@@ -108,6 +109,7 @@ export function createHelperServiceLifecycle(dependencies) {
   );
 
   return Object.freeze({
+    wakeLive,
     async prepare() {
       if (prepared) return;
       if (started) throw new Error("Helper service lifecycle has already started.");
@@ -155,6 +157,7 @@ export function createHelperServiceLifecycle(dependencies) {
           reconcileLive();
           liveDeliveryTimer = resolved.runtime.scheduleInterval(() => {
             liveDeferred = false;
+            if (liveRunning) void resolved.refreshLiveHeartbeat?.();
             reconcileLive();
           }, 1_000);
           liveDeliveryTimer.unref?.();

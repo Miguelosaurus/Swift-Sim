@@ -4,7 +4,7 @@ Hot reload lets you see compatible code changes in a running Debug app without r
 
 The phone can be locked, offline, in another app, or have the Debug app closed when you request an edit. The Mac queues compatible work. Return to the matching Debug app when ready; no particular screen needs to be open. iOS must allow the app to run in the foreground. The Mac must be awake and the helper running. A queued edit is not yet a completed reload.
 
-The glow starts when the Mac begins compiling and acts as a progress bar. The updated screen appears when the ripple finishes. Swift Sim 0.6.14 uses engine 0.5.10, which reconnect quickly after unlock or network changes. An older engine or Debug app may need an update. Check [Companion availability](TESTFLIGHT.md#availability).
+The glow starts when the Mac begins compiling and acts as a progress bar. The updated screen appears when the ripple finishes. Swift Sim 0.6.15 uses engine 0.5.11, which reconnect quickly after unlock or network changes. An older engine or Debug app may need an update. Check [Companion availability](TESTFLIGHT.md#availability).
 
 ## What can reload
 
@@ -32,6 +32,12 @@ For a queued request, check its returned ID without sending the edit again:
 ```sh
 swift-sim live-delivery-status --request "<request-id>"
 ```
+
+Cancel an individual request before native application with
+`swift-sim live-delivery-cancel --request "<request-id>"`. If an earlier request
+may already have altered the running process, Swift Sim holds its successor
+while checking for the exact receipt. After that window, restart the Debug app
+before sending another update from the installed baseline.
 
 `queued`, `compiling`, `waiting-for-device`, `waiting-for-foreground`, `applying`, and `applied` are not yet a confirmed refresh. `refreshed` or `hot-reloaded` confirms the matching replacement and refresh. `failed` or `uncertain` needs attention; follow the returned guidance. A later failure of a queued edit appears as `previousFailure` on the agent's next delivery for that app and is explained in Companion. Do not repeatedly submit the same edit. See [troubleshooting](TROUBLESHOOTING.md#a-live-edit-did-not-appear).
 

@@ -4,6 +4,20 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.15 - 2026-11-29
+
+- Keep hot reload moving through slower updates and show when application
+  cannot be confirmed. Stale Mac observations refresh quietly.
+- Keep native replacement verification off the app's UI thread and allow
+  individual queued updates to be cancelled before application.
+- Fix SwiftSimLive Debug builds for iOS Simulator while keeping the iPhone
+  hot reload reveal tied to the final ripple frame.
+- Show progress from the first Allow Testing tap, require device
+  authentication before approval, and recover the stop control if the
+  Mac accepted an approval whose response was lost.
+- Open each testing request from its own notification and show when the
+  current test has ended.
+
 ## 0.6.14 - 2026-11-29
 
 - Keep the previous iPhone screen visible through the hot reload ripple. Show

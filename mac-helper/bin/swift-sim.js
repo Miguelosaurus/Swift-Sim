@@ -157,6 +157,13 @@ async function main() {
     console.log(JSON.stringify(liveDeliveryService().status(values.request)));
     return;
   }
+  if (command === "live-delivery-cancel") {
+    const { values } = parseArgs({ args, options: { request: { type: "string" } } });
+    if (!values.request) throw new Error("Pass the queued live request identity with --request.");
+    const record = await liveDeliveryService().queue.cancel(values.request);
+    console.log(JSON.stringify({ schemaVersion: 1, outcome: "cancelled", requestId: record.requestId }));
+    return;
+  }
   if (command === "live-desired-revoke") {
     const { values } = parseArgs({ args, options: { project: { type: "string" }, workspace: { type: "string" }, scheme: { type: "string" } } });
     if ((!values.project && !values.workspace) || !values.scheme) throw new Error("Select the qualified Debug project or workspace and scheme to revoke restoration.");
@@ -1044,6 +1051,7 @@ Usage:
   swift-sim recover-delivery      Recover an existing blocked delivery safely
   swift-sim delivery-status       Read shared app delivery status (no retry)
   swift-sim live-delivery-status  Read a queued request with --request
+  swift-sim live-delivery-cancel  Cancel a queued request with --request before native application
   swift-sim live-desired-revoke   Revoke restoration for a qualified Debug project/scheme
   swift-sim list-apps [--archived] List managed prototype apps and build history
   swift-sim prune-build-caches    Preview obsolete compiler caches; --apply reclaims them

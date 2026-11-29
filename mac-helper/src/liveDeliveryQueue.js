@@ -6,7 +6,7 @@ import { NodeAtomicFileStore, ensureDirectoryModeSync } from "./infrastructure/n
 import { NodeLockManager } from "./infrastructure/nodeLockManager.js";
 import { createLiveDeliveryReadiness } from "./liveDeliveryReadiness.js";
 import { verifyReplacementProofReceipt } from "./replacementProof.js";
-import { compilationFiles, normalizeFiles, sameBinaryScope, LIVE_SOURCE_LIMITS, projectCompilationRecord, preparedStatefulOrigins, desiredStatefulOrigins, retainedStatefulOrigins, validateDesiredStatefulOrigins } from "./liveDeliverySnapshots.js";
+import { compilationFiles, normalizeFiles, sameBinaryScope, LIVE_SOURCE_LIMITS, projectCompilationRecord, preparedStatefulOrigins, desiredStatefulOrigins, validateDesiredStatefulOrigins, compilerCacheReferences, projectPollingJournal, predecessorRecoveryDeadline, detachCancelledPredecessor } from "./liveDeliverySnapshots.js";
 
 export const LIVE_DELIVERY_QUEUE_SCHEMA = 1;
 export const LIVE_DELIVERY_STATES = Object.freeze([
@@ -110,11 +110,7 @@ export function createLiveDeliveryQueue({
       if (pollingCache?.version === version) return clone(pollingCache.value);
       const journal = read();
       if (pollingVersion() !== version) throw queueError("QUEUE_JOURNAL_CHANGED");
-      const records = journal.records.map(({ files: _files, desiredSnapshots: _desired, ...record }) => record);
-      const deadlines = records.filter((record) => !TERMINAL.has(record.state))
-        .flatMap((record) => [record.expiresAt, ...(record.claim ? [record.claim.expiresAt] : [])]);
-      const value = { records, statefulOrigins: retainedStatefulOrigins(journal, timestamp()), desires: journal.desiredStates.filter((item) => !item.revoked).map(({ scope }) => ({ scope })),
-        nextSweepAt: deadlines.length ? Math.min(...deadlines) : Infinity };
+      const value = projectPollingJournal(journal, timestamp(), TERMINAL);
       pollingCache = { version, value };
       return clone(value);
     },
@@ -203,20 +199,23 @@ export function createLiveDeliveryQueue({
           record = lane.find((item) => !TERMINAL.has(item.state) && !item.preparedPatch && !item.claim);
           if (!record) return null;
         }
-        if (record.preparedPatch && record.predecessorRequestId) {
+        if (record.predecessorRequestId) {
           const predecessor = find(journal, record.predecessorRequestId);
           if (predecessor.state !== "refreshed") {
             const terminalFailure = ["failed", "expired", "superseded"].includes(predecessor.state);
-            if (terminalFailure) record.state = "failed";
-            record.reasonCode = terminalFailure ? "QUEUE_PREDECESSOR_NOT_APPLIED" : "QUEUE_PREDECESSOR_PENDING";
-            record.updatedAt = time;
-            return null;
+            if (terminalFailure || record.preparedPatch) {
+              if (terminalFailure) record.state = "failed";
+              record.reasonCode = terminalFailure ? "QUEUE_PREDECESSOR_NOT_APPLIED" : "QUEUE_PREDECESSOR_PENDING";
+              record.updatedAt = time;
+              return null;
+            }
+          } else if (record.preparedPatch) {
+            if (!scopeMatches(predecessor.scope, record.scope)) {
+              record.reasonCode = "QUEUE_PREDECESSOR_SESSION_CHANGED"; record.updatedAt = time;
+              return null;
+            }
+            record.baselineRevision = predecessor.proof.revision;
           }
-          if (!scopeMatches(predecessor.scope, record.scope)) {
-            record.reasonCode = "QUEUE_PREDECESSOR_SESSION_CHANGED"; record.updatedAt = time;
-            return null;
-          }
-          record.baselineRevision = predecessor.proof.revision;
         }
         if (record.preparedPatch) {
           if (lane.some((item) => item.sequence < record.sequence && unresolvedEffect(item))) {
@@ -314,7 +313,7 @@ export function createLiveDeliveryQueue({
         if (lane.some((record) => (record.claim && record.claim.expiresAt > time)
           || (record.scope.sessionIdentity === binding.sessionIdentity && ["uncertain", "applying", "applied", "refreshed"].includes(record.state)))) throw queueError("QUEUE_REBASE_BLOCKED");
         const watermark = desired?.confirmedThroughSequence || 0;
-        const history = lane.filter((record) => record.sequence > watermark && record.expiresAt > time && (PRE_APPLY.has(record.state) || ["uncertain", "applying", "applied"].includes(record.state)));
+        const history = lane.filter((record) => record.sequence > watermark && record.expiresAt > time && (PRE_APPLY.has(record.state) || ["uncertain", "applying", "applied"].includes(record.state) || record.reasonCode === "QUEUE_PREDECESSOR_UNCONFIRMED"));
         const original = journal.binaryBaselines.find((item) => sameBinaryScope(item.scope, binding));
         const merged = new Map((desired && !desired.revoked ? desired.files : []).map((file) => [file.path, clone(file)]));
         for (const record of history) {
@@ -371,6 +370,17 @@ export function createLiveDeliveryQueue({
         if (existing) journal.processRebases.splice(journal.processRebases.indexOf(existing), 1);
         journal.processRebases.push({ scope: binding, requestId: record?.requestId || null, supersededRequestIds, netNoChange: !record, createdAt: time, expiresAt: expiry });
         return { record, supersededRequestIds, netNoChange: !record };
+      });
+    },
+    async cancel(requestId) {
+      return mutate((journal, time) => {
+        const record = find(journal, requestId);
+        if (record.reasonCode === "QUEUE_CANCELLED") return record;
+        if (!PRE_APPLY.has(record.state) && record.reasonCode !== "QUEUE_PREDECESSOR_UNCONFIRMED") throw queueError("QUEUE_CANCEL_UNSAFE");
+        record.supersededState = record.state; record.state = "superseded"; record.claim = null;
+        record.reasonCode = "QUEUE_CANCELLED"; record.updatedAt = time;
+        detachCancelledPredecessor(record, journal.records, PRE_APPLY, time);
+        return record;
       });
     },
     async revokeDesired({ scope } = {}) {
@@ -470,6 +480,7 @@ export function createLiveDeliveryQueue({
 
 function sweepJournal(journal, time, scope = null) {
   const result = { expired: 0, uncertain: 0, reclaimed: 0 };
+  const byId = new Map(journal.records.map(record => [record.requestId, record]));
   for (const record of journal.records) {
     if ((scope && !scopeMatches(record.scope, scope)) || TERMINAL.has(record.state)) continue;
     if (record.claim && record.claim.expiresAt <= time) {
@@ -484,6 +495,8 @@ function sweepJournal(journal, time, scope = null) {
       record.reasonCode = uncertain ? "QUEUE_APPLY_INTERRUPTED" : "QUEUE_EXPIRED";
       record.claim = null; record.updatedAt = time;
       result[uncertain ? "uncertain" : "expired"] += 1;
+    } else if (PRE_APPLY.has(record.state) && predecessorRecoveryDeadline(byId.get(record.predecessorRequestId)) <= time) {
+      record.state = "failed"; record.reasonCode = "QUEUE_PREDECESSOR_UNCONFIRMED"; record.claim = null; record.updatedAt = time;
     }
   }
   return result;
@@ -783,12 +796,4 @@ function safeReason(value) { return /^[A-Z0-9_]{0,80}$/.test(String(value)) ? St
 function sha(value) { return createHash("sha256").update(value).digest("hex"); }
 function digest(value) { return sha(JSON.stringify(value)); }
 function clone(value) { return value === undefined ? undefined : structuredClone(value); }
-function compilerCacheReferences(journal) {
-  return {
-    records: journal.records.map(({ scope, state }) => ({ scope, state })),
-    // A verified return to the original binary needs no compiler to restore.
-    // Keep its source journal and proof intact; only its cache pin is redundant.
-    desires: journal.desiredStates.filter(item => !item.revoked && item.files.some(file => file.beforeHash !== file.afterHash)).map(({ scope }) => ({ scope })),
-  };
-}
 function queueError(code) { return Object.assign(new Error(`Swift Sim live delivery journal: ${code}.`), { code }); }

@@ -16,13 +16,13 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "swift-sim-activity-")); let clock = 1_000_000;
   let pairing = { epoch: sha("pairing-one"), installationId: "test-mac" };
   let configured = true; let generation = "provider-one"; const sent = []; let sender;
-  let builds = []; let live = [];
+  let builds = []; let live = []; let readinessWakes = 0;
   const options = { rootPath: join(root, "notifications"), now: () => clock, lockManager: new NodeLockManager({ fileStore: new NodeAtomicFileStore(), identity: (pid) => pid === process.pid ? { startToken: "test-process" } : null }) };
   let store = createActivityStore(options);
   const provider = { status: () => ({ configured, generation, ...(!configured ? { reason: "APNS_NOT_CONFIGURED" } : {}) }), async send(input) { sent.push(input); return sender ? sender(input) : { state: "accepted" }; } };
-  const service = () => createActivityService({ store, provider, getPairing: () => pairing, listBuilds: () => builds, listLiveDeliveries: () => live, now: () => clock });
+  const service = () => createActivityService({ store, provider, getPairing: () => pairing, listBuilds: () => builds, listLiveDeliveries: () => live, wakeLiveReadiness: () => { readinessWakes += 1; }, now: () => clock });
   let runtime = service();
-  return { root, sent, options, provider, get store() { return store; }, get service() { return runtime; },
+  return { root, sent, options, provider, get store() { return store; }, get service() { return runtime; }, get readinessWakes() { return readinessWakes; },
     advance(ms = 1000) { clock += ms; }, now: () => clock, setBuilds(value) { builds = value; }, setLive(value) { live = value; },
     rotate() { pairing = { ...pairing, epoch: sha(randomUUID()) }; }, configure(value) { configured = value; generation = value ? randomUUID() : "unconfigured"; }, sendWith(fn) { sender = fn; },
     async register(preferences = {}, token = TOKEN) { return runtime.registerDevice({ deviceId: DEVICE, token, environment: "sandbox", preferences }); },
@@ -40,10 +40,10 @@ test("known Mac faults replace misleading open-app alerts and remain deduplicate
     const waiting = { ...f.live("mac-paused", "waiting-for-device"), targetAppName: "Zenics" };
     f.setLive([waiting]); await f.service.refresh();
     assert.equal(f.store.snapshot().jobs.length, 1);
-    const blocked = { ...waiting, readiness: { code: "LIVE_ENGINE_UNAVAILABLE", changedAt: f.now(), heartbeatAgeMs: 0 } };
+    const blocked = { ...waiting, readiness: { code: "LIVE_ENGINE_UPDATE_REQUIRED", changedAt: f.now(), heartbeatAgeMs: 0 } };
     f.setLive([blocked]); await f.service.refresh(); f.advance(); await f.service.runOnce();
     assert.equal(f.sent.length, 1);
-    assert.equal(f.sent[0].payload.aps.alert.title, "Zenics — Update needs your Mac");
+    assert.equal(f.sent[0].payload.aps.alert.title, "Zenics — Check live update");
     assert.doesNotMatch(f.sent[0].payload.aps.alert.body, /Open Zenics/);
     assert.equal(f.service.feed().events[0].launchURL, undefined);
     f.advance(5000); f.setLive([{ ...blocked, readiness: { ...blocked.readiness, heartbeatAgeMs: 5000 } }]); await f.service.runOnce();
@@ -51,6 +51,40 @@ test("known Mac faults replace misleading open-app alerts and remain deduplicate
     f.setLive([{ ...waiting, readiness: { code: "LIVE_READY" } }]); await f.service.runOnce();
     f.advance(5000); await f.service.runOnce();
     assert.equal(f.sent[1].payload.aps.alert.title, "Zenics — Ready to apply");
+  } finally { f.cleanup(); }
+});
+
+test("stale or missing Mac observations stay silent and a fresh observation restores ready delivery", async () => {
+  const f = fixture();
+  try {
+    await f.service.runOnce(); await f.register(); f.advance();
+    const waiting = { ...f.live("checking-mac", "waiting-for-device"), targetAppName: "Zenics" };
+    for (const code of ["LIVE_WORKER_UNAVAILABLE", "LIVE_ENGINE_OBSERVATION_STALE", "LIVE_ENGINE_UNAVAILABLE", "LIVE_READINESS_UNAVAILABLE"]) {
+      f.setLive([{ ...waiting, readiness: { code, heartbeatAgeMs: 33_222, observationAgeMs: 33_620 } }]);
+      const before = f.readinessWakes;
+      f.advance(6000); await f.service.runOnce();
+      assert.equal(f.readinessWakes, before + 1);
+      assert.equal(f.sent.length, 0);
+      assert.equal(f.service.feed().events[0].title, "Zenics — Checking Mac status");
+    }
+    f.setLive([{ ...waiting, readiness: { code: "LIVE_READY" } }]);
+    f.advance(6000); await f.service.runOnce();
+    assert.equal(f.sent[0].payload.aps.alert.title, "Zenics — Ready to apply");
+  } finally { f.cleanup(); }
+});
+
+test("a predecessor block cancels a ready notification even without a launch URL", async () => {
+  const f = fixture();
+  try {
+    await f.service.runOnce(); await f.register(); f.advance();
+    const waiting = { ...f.live("predecessor-block", "waiting-for-device"), targetAppName: "Zenics" };
+    f.setLive([waiting]); await f.service.refresh();
+    assert.equal(f.store.snapshot().jobs.length, 1);
+    f.setLive([{ ...waiting, reasonCode: "QUEUE_PREDECESSOR_PENDING" }]);
+    f.advance(6000); await f.service.runOnce();
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.store.snapshot().jobs.length, 0);
+    assert.equal(f.service.feed().events[0].title, "Zenics — Waiting for an earlier update");
   } finally { f.cleanup(); }
 });
 

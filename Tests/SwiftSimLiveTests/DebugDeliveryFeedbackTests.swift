@@ -72,7 +72,7 @@ func fastProofStillCompletesTheClockwiseSweepAndTheWaitingGapCannotBeBlurredClos
 @Test
 func theSweepKeepsOneSteadySpeedAndStageEventsCannotChangeIt() {
     let choreography = SwiftSimReloadChoreography(estimatedDuration: 4)
-    let speed = 1 / (4 * SwiftSimReloadChoreography.lead)
+    let speed = SwiftSimReloadChoreography.forecastReveal / (4 * SwiftSimReloadChoreography.lead)
     #expect(abs(choreography.frame(at: 1).reveal - speed) < 0.000001)
     #expect(abs(choreography.frame(at: 2).reveal - 2 * speed) < 0.000001)
     #expect(abs(choreography.frame(at: 2.5).reveal - 2.5 * speed) < 0.000001)
@@ -106,11 +106,39 @@ func receiptOnScheduleFinishesAtTheSameSpeedAndAnEarlyOneNeverSlowsDown() throws
         }
         #expect(choreography.frame(at: contact).waveStarted)
     }
-    // Arriving on schedule keeps exactly the bar's own speed into the top.
+    // Timely proof closes the remaining gap promptly without going backwards.
     var onTime = SwiftSimReloadChoreography(estimatedDuration: 3)
     onTime.confirm(at: 2.0)
     let speed = (onTime.frame(at: 2.01).reveal - onTime.frame(at: 2.0).reveal) / 0.01
-    #expect(abs(speed - 1.0 / (3 * SwiftSimReloadChoreography.lead)) < 0.001)
+    #expect(speed >= SwiftSimReloadChoreography.forecastReveal / (3 * SwiftSimReloadChoreography.lead))
+}
+
+@Test
+func overdueUpdateUsesTheWaitingRangeInsteadOfParkingNearCompletion() {
+    let choreography = SwiftSimReloadChoreography(estimatedDuration: 3)
+    let estimate = choreography.frame(at: 3)
+    let late = choreography.frame(at: 13)
+    #expect(estimate.reveal < 0.70)
+    #expect(late.reveal - estimate.reveal > 0.10)
+    #expect(late.reveal < 0.86 && !late.waveStarted)
+}
+
+@Test @MainActor
+func lateReceiptCanReplaceAnUnconfirmedPresentationWithoutReplayingThePatch() {
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), captureFrame: { nil })
+    let id = UUID().uuidString
+    observer.receive(event(id, 1, "receiving"))
+    observer.receive(event(id, 2, "applying"))
+    observer.markPresentationUnconfirmed(requestID: id, sequence: 1)
+    #expect(observer.presentation?.phase == .applying)
+    observer.markPresentationUnconfirmed(requestID: id, sequence: 2)
+    #expect(observer.presentation?.phase == .failed)
+    #expect(observer.reducer.current?.phase == .applying)
+    var receipt = event(id, 3, "refreshed")
+    receipt["applied"] = true; receipt["dynamic_replacements"] = 1
+    receipt["refresh_acknowledged"] = true; receipt["revision"] = 5
+    observer.receive(receipt)
+    #expect(observer.presentation?.phase == .refreshed)
 }
 
 @Test

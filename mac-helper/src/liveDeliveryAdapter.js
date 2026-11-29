@@ -106,6 +106,16 @@ export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "comp
     const expectedCoverage = record.preparedPatch.replacementProof;
     const coverageIdentityMatches = !expectedCoverage || (report?.coverage_digest === replacementCoverageDigest(expectedCoverage)
       && report?.replacement_proof_version === 3);
+    const bound = report && String(report.request_id) === record.requestId
+      && report.patch_digest === record.preparedPatch.patchDigest
+      && report.client_identity?.process_nonce === record.scope.sessionIdentity
+      && liveBinaryMatches(observed.identity, report.client_identity);
+    if (wrapper?.state === "completed" && bound && report.attempt_id === attemptId && coverageIdentityMatches
+      && report.admission === "uncertain-after-load" && report.state_uncertain === true && report.succeeded === false
+      && ["PREPARED_REPLACEMENT_COVERAGE_UNPROVEN", "PREPARED_REFRESH_UNCONFIRMED", "PREPARED_REVISION_UNCONFIRMED",
+        "PREPARED_IDENTITY_CHANGED_AFTER_ADMISSION", "PREPARED_LOAD_FAILED"].includes(report.error_code)) {
+      return { uncertain: report.error_code };
+    }
     if (wrapper?.state === "rejected-no-effect" && report?.admission === "rejected-no-effect"
       && report.attempt_id === attemptId && String(report.request_id) === record.requestId
       && report.patch_digest === record.preparedPatch.patchDigest && report.applied === false
@@ -118,9 +128,7 @@ export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "comp
       return { noEffect: { requestId: record.requestId, patchDigest: record.preparedPatch.patchDigest, sessionIdentity: record.scope.sessionIdentity, binaryIdentity: record.scope.binaryIdentity, attemptId, admitted: false, applied: false, reasonCode: report.error_code,
         ...(report.error_code === "PREPARED_ATTEMPT_FENCED" ? { attemptFenced: true } : {}) } };
     }
-    if (!report || String(report.request_id) !== record.requestId || report.patch_digest !== record.preparedPatch.patchDigest
-      || !liveBinaryMatches(observed.identity, report.client_identity)
-      || report.client_identity?.process_nonce !== record.scope.sessionIdentity
+    if (!bound
       || report.applied !== true || (expectedCoverage ? !verifyReplacementProofReceipt({ expected: expectedCoverage, report, attemptId }) : !(Number(report.dynamic_replacements) > 0))
       || !Number.isSafeInteger(report.root_revision)
       || report.root_revision <= record.baselineRevision
@@ -197,14 +205,14 @@ export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "comp
     async apply(record, observed, { cancellationSignal } = {}) {
       let result = await control(request(record, observed), { timeoutMs: 2_000 });
       let proof = proofFrom(result, record, observed);
-      if (proof?.refreshed || proof?.noEffect) return proof;
+      if (proof?.refreshed || proof?.noEffect || proof?.uncertain) return proof;
       const startedAt = now();
       const deadline = startedAt + 5_000;
       while (now() < deadline && !cancellationSignal?.aborted) {
         await wait(now() - startedAt < 300 ? 25 : 100);
         result = await control({ action: "prepared_receipt", request_id: record.requestId, patch_digest: record.preparedPatch.patchDigest });
         proof = proofFrom(result, record, observed);
-        if (proof?.refreshed || proof?.noEffect) return proof;
+        if (proof?.refreshed || proof?.noEffect || proof?.uncertain) return proof;
       }
       return proof;
     },
@@ -217,7 +225,8 @@ export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "comp
         request_id: record.requestId, patch_digest: record.preparedPatch.patchDigest });
       // Recovery never retransmits an image. A negotiated native tombstone may
       // prove non-admission and permanently refuse that exact old attempt.
-      return proofFrom(response, record, observed);
+      const proof = proofFrom(response, record, observed);
+      return proof?.uncertain ? null : proof;
     },
   });
 }

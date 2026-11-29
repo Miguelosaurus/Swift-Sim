@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Combine
 import CryptoKit
 import UserNotifications
@@ -434,34 +435,93 @@ final class ActivityCenter: ObservableObject {
     }
 
     // On-demand only: ordinary activity refresh/registration never calls these.
-    func testingRequest(id: String? = nil, app: String? = nil, expectedMacID: String? = nil) async throws -> AppTestingRequest? {
+    func testingRequest(
+        id: String? = nil, app: String? = nil, expectedMacID: String? = nil, restoring handoff: AppTestingHandoff? = nil
+    ) async throws -> (request: AppTestingRequest?, macID: String) {
         guard let mac else { throw URLError(.userAuthenticationRequired) }
         let expected = generation
         if cache.installationId == nil { await refresh(fromBeginning: true) }
         guard isCurrent(mac, expected), let installation = cache.installationId,
               expectedMacID == nil || expectedMacID == installation else { throw URLError(.userAuthenticationRequired) }
-        var url = mac.baseURL.appending(path: "api/app-testing/\(id ?? "pending")")
+        let restoredID = handoff?.matches(app: app, macID: installation) == true ? handoff?.approval?.id : nil
+        let requestID = id ?? restoredID
+        var url = mac.baseURL.appending(path: "api/app-testing/\(requestID ?? "pending")")
         var items = [URLQueryItem(name: "deviceId", value: deviceId)]
         if let app { items.append(.init(name: "app", value: app)) }
         url = url.appending(queryItems: items)
         let data = try await request(url: url, method: "GET", body: nil, mac: mac)
         struct Envelope: Decodable { let macID: String; let request: AppTestingRequest?; let maximumSeconds: Int? }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
-        guard isCurrent(mac, expected), value.macID == installation,
-              value.request == nil || ([600, 3600].contains(value.maximumSeconds ?? 0) && value.request?.isValid == true) else { throw URLError(.badServerResponse) }
-        return value.request
+        guard isCurrent(mac, expected), value.macID == installation, value.macID == testingMacID else { throw URLError(.badServerResponse) }
+        if let item = value.request {
+            guard [600, 3600].contains(value.maximumSeconds ?? 0), item.isValid,
+                  requestID == nil || requestID == item.id, app == nil || app == item.app else { throw URLError(.badServerResponse) }
+        }
+        return (value.request, installation)
     }
 
-    func respondToTesting(_ item: AppTestingRequest, action: String) async throws {
-        guard let mac, item.isValid, ["approve", "cancel"].contains(action) else { throw URLError(.badURL) }
+    var testingMacID: String? { cache.installationId }
+
+    enum TestingApprovalError: Error {
+        case expired
+        case authenticationFailed
+    }
+    enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
+
+    func approveTesting(
+        _ item: AppTestingRequest,
+        macID: String?,
+        retry: Bool = false,
+        authenticate: (String) async throws -> Bool = ActivityCenter.authenticateTesting,
+        progress: (TestingApprovalStage) -> Void
+    ) async throws -> AppTestingRequest {
+        guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
         let expected = generation
+        var current = item
+        if retry {
+            progress(.checking)
+            let lookup = try await testingRequest(id: item.id, app: item.app, expectedMacID: macID)
+            guard let latest = lookup.request else { throw TestingApprovalError.expired }
+            if latest.isApproved { return latest }
+            current = latest
+            current.minutes = item.minutes
+        }
+        try Task.checkCancellation()
+        guard current.canAllow else { throw TestingApprovalError.expired }
+        progress(.authenticating)
+        do {
+            guard try await authenticate(item.name) else { throw TestingApprovalError.authenticationFailed }
+        } catch {
+            throw TestingApprovalError.authenticationFailed
+        }
+        try Task.checkCancellation()
+        guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
+        guard current.canAllow else { throw TestingApprovalError.expired }
+        progress(.sending)
+        try await respondToTesting(current, action: "approve", mac: mac, revision: expected)
+        return current
+    }
+
+    nonisolated private static func authenticateTesting(_ app: String) async throws -> Bool {
+        let context = LAContext()
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Allow your agent to test \(app) on this iPhone.")
+    }
+
+    func cancelTesting(_ item: AppTestingRequest, macID: String?) async throws {
+        guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
+        try await respondToTesting(item, action: "cancel", mac: mac, revision: generation)
+    }
+
+    private func respondToTesting(_ item: AppTestingRequest, action: String, mac: PairedMac, revision: UInt64) async throws {
+        guard item.isValid else { throw URLError(.badURL) }
         var payload: [String: Any] = ["deviceId": deviceId, "action": action]
         if action == "approve" { payload["minutes"] = item.minutes ?? 10 }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let data = try await request(url: mac.baseURL.appending(path: "api/app-testing/\(item.id)"), method: "POST", body: body, mac: mac, timeout: action == "cancel" ? 55 : 12)
         struct Envelope: Decodable { let macID: String; let outcome: String }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
-        guard isCurrent(mac, expected), value.macID == cache.installationId,
+        guard isCurrent(mac, revision), value.macID == cache.installationId,
               (action == "approve" ? ["request-approved", "request-consumed"].contains(value.outcome) : value.outcome == "request-cancelled") else { throw URLError(.badServerResponse) }
     }
 

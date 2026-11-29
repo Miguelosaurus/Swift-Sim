@@ -252,6 +252,7 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     readInstallPresentations: createInstallPresentationReader(),
     listBuilds: () => deviceBuildStore.readOnly(activityBuildView),
     listLiveDeliveries: () => activityLiveDeliveryView(liveDeliveryService().queue),
+    wakeLiveReadiness: () => lifecycle.wakeLive(),
   });
   appDeliveryStatus = activity ? appID => activity.deliveryStatusForApp(appID) : null;
   remoteLaunchVerifier = deviceBuildsOnly ? null : createRemoteLaunchVerifier({
@@ -306,6 +307,7 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
     },
     reconcileRequestedBuilds: () => deviceInstallationReconciler.runOnce(),
     reconcileLiveDeliveries: () => liveDeliveryService().runOnce(),
+    refreshLiveHeartbeat: () => liveDeliveryService().refreshHeartbeat(),
     watchLiveDeliveries: (onChange) => createNodeLiveDeliveryWakeup({ rootPath: liveDeliveryService().queue.rootPath, onChange }),
     stopLiveDeliveries: () => liveDeliveryService().stop(),
     reconcileActivity: activity ? reconcileActivity : undefined,

@@ -7,16 +7,27 @@ struct AppTestingHandoff: Codable, Equatable {
     let startedAt: Date
     let approval: AppTestingRequest?
     let durationMinutes: Int?
+    let macID: String?
 
     static let storageKey = "swiftSim.appTesting.pendingLaunch"
     static let lifetime: TimeInterval = 90
 
-    init(attempt: UUID = UUID(), startedAt: Date = Date(), approval: AppTestingRequest? = nil, minutes: Int = 10) {
+    init(attempt: UUID = UUID(), startedAt: Date = Date(), approval: AppTestingRequest? = nil, minutes: Int = 10, macID: String? = nil) {
         precondition([5, 10, 30, 60].contains(minutes))
         self.attempt = attempt
         self.startedAt = startedAt
         self.approval = approval
         self.durationMinutes = minutes
+        self.macID = macID
+    }
+
+    var secondsRemaining: TimeInterval {
+        max(0, Self.lifetime - Date().timeIntervalSince(startedAt))
+    }
+
+    func matches(app: String?, macID: String?) -> Bool {
+        secondsRemaining > 0 && self.macID == macID
+            && (approval == nil || (macID != nil && approval?.isValid == true && (app == nil || approval?.app == app)))
     }
 
     var launchURL: URL {
@@ -73,9 +84,10 @@ struct AppTestingRequest: Codable, Equatable {
             && (minutes == nil || [5, 10, 30, 60].contains(minutes!))
     }
     var canAllow: Bool { isValid && Date().timeIntervalSince1970 < expiresAt && ["pending", "approved"].contains(state) }
+    var isApproved: Bool { state == "approved" || state == "consumed" }
 }
 
-struct AppTestingPushTarget: Equatable {
+struct AppTestingPushTarget: Hashable {
     let requestID: String
     let macID: String
     let allowOnOpen: Bool
