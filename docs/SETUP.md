@@ -72,7 +72,7 @@ When the status reports `ok: true`, ask the agent to open a live Simulator previ
 
 ## Swift Package Manager Version Pin
 
-Swift Sim 0.6.15 pins its matching engine 0.5.10. Apps can use the stable exact package version:
+Swift Sim 0.6.15 pins its matching engine 0.5.11. Apps can use the stable exact package version:
 
 ```swift
 .package(
