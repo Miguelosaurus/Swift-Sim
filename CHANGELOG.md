@@ -4,6 +4,12 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.16 - 2026-11-29
+
+- Start the hot reload glow when the patch reaches the iPhone.
+- Keep the previous screen visible until the ripple finishes.
+- Prepare edits to large Swift files faster.
+
 ## 0.6.15 - 2026-11-29
 
 - Keep hot reload moving through slower updates and show when application

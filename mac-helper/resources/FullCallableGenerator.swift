@@ -313,10 +313,15 @@ final class Inventory: SyntaxVisitor {
     var extensionAttributes: [String] = []
     var members: [Member] = []
     var errors: [String] = []
-    let source: String
+    private let newlines: [Int]
+    private var line = 0
     let fileIndex: Int
     let generation: String
-    init(_ source: String, fileIndex: Int, generation: String) { self.source = source; self.fileIndex = fileIndex; self.generation = generation; super.init(viewMode: .sourceAccurate) }
+    init(_ source: String, fileIndex: Int, generation: String) {
+        newlines = source.utf8.enumerated().compactMap { $0.element == 10 ? $0.offset : nil }
+        self.fileIndex = fileIndex; self.generation = generation
+        super.init(viewMode: .sourceAccurate)
+    }
     func push(_ name: String) { owners.append(name) }
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { push(node.name.text); return .visitChildren }
     override func visitPost(_ node: StructDeclSyntax) { owners.removeLast() }
@@ -345,11 +350,12 @@ final class Inventory: SyntaxVisitor {
         let constraint = constraints.filter { !$0.isEmpty }.joined(separator: " ")
         let extensionTarget = [owner, constraint].filter { !$0.isEmpty }.joined(separator: " ")
         let offset = node.positionAfterSkippingLeadingTrivia.utf8Offset
-        let line = source.utf8.prefix(offset).filter { $0 == 10 }.count + 1
+        // SyntaxVisitor visits members in source order.
+        while line < newlines.count && newlines[line] < offset { line += 1 }
         members.append(Member(key: owner + "#" + signature, owner: extensionTarget,
             contextAttributes: extensionAttributes.joined(separator: "\n"),
             declaration: signature, body: tokens(body), lower: body.position.utf8Offset,
-            upper: body.endPosition.utf8Offset, line: line, target: target, replacement: replacement,
+            upper: body.endPosition.utf8Offset, line: line + 1, target: target, replacement: replacement,
             replacementName: replacementName, kind: kind, accessors: accessors, isStatic: isStatic))
     }
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -412,10 +418,20 @@ final class Inventory: SyntaxVisitor {
 }
 
 func surface(_ tree: SourceFileSyntax, inventory: Inventory) -> String {
-    // Compare all tokens outside complete replaceable bodies. No partial member omission.
-    tree.tokens(viewMode: .sourceAccurate).filter { token in
-        !inventory.members.contains { token.position.utf8Offset >= $0.lower && token.endPosition.utf8Offset <= $0.upper }
-    }.map(\.text).joined(separator: " ")
+    // Both streams are in source order. Include a token unless a complete
+    // replaceable body contains it, including its leading and trailing trivia.
+    var nextBody = 0
+    var bodyEnd = -1
+    var kept: [String] = []
+    for token in tree.tokens(viewMode: .sourceAccurate) {
+        let start = token.position.utf8Offset
+        while nextBody < inventory.members.count && inventory.members[nextBody].lower <= start {
+            bodyEnd = max(bodyEnd, inventory.members[nextBody].upper)
+            nextBody += 1
+        }
+        if token.endPosition.utf8Offset > bodyEnd { kept.append(token.text) }
+    }
+    return kept.joined(separator: " ")
 }
 // Additions are removed only for structural comparison. Their original source
 // and private lexical boundaries are emitted into the corresponding patch unit.
