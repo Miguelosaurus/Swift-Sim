@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import importlib.util
@@ -53,7 +54,9 @@ GUIDANCE = {
 }
 
 class ControlError(Exception):
-    def __init__(self, code): self.code = code
+    def __init__(self, code, *, busy=None):
+        self.code = code
+        self.busy = busy
 
 def fail(code): raise ControlError(code)
 
@@ -217,6 +220,24 @@ def session_for(root, identifier, allow_expired=False):
     if not allow_expired and time.time() >= session["expiresAt"]: fail("SESSION_REQUIRED")
     return session
 
+def busy_lease(root, audience=None):
+    path = root / "session.json"
+    if not path.exists(): return None
+    session = private_read(path)
+    # Mobile lookups may describe only the lease on their own registration.
+    if audience is not None and session.get("audience") != audience: return None
+    return {"app": session["app"], "name": session.get("name") or session["app"],
+        "startedAt": session.get("startedAt"), "leaseEndsAt": session["expiresAt"],
+        "state": "ending" if session["expiresAt"] <= time.time() else "active"}
+
+def lease_busy(lease):
+    raise ControlError("SESSION_BUSY", busy=lease)
+
+def busy_guidance(lease):
+    if lease["state"] == "ending": return f"Busy: waiting for testing {lease['name']} to stop."
+    end = datetime.datetime.fromtimestamp(lease["leaseEndsAt"]).strftime("%-I:%M %p")
+    return f"Busy: testing {lease['name']} until {end}."
+
 def read_profile(root):
     if not (root / "profile.json").exists(): fail("NOT_CONFIGURED")
     value = private_read(root / "profile.json")
@@ -238,53 +259,106 @@ def parse(args):
         parser.add_argument("--" + option)
     for option in ["port", "minutes"]: parser.add_argument("--" + option, type=int)
     for option in ["x", "y"]: parser.add_argument("--" + option, type=float)
-    for option in ["clear", "submit"]: parser.add_argument("--" + option, action="store_true")
+    for option in ["clear", "submit", "queue"]: parser.add_argument("--" + option, action="store_true")
     try:
         with contextlib.redirect_stderr(io.StringIO()): return parser.parse_args(args)
     except (argparse.ArgumentError, SystemExit): fail("INVALID_OPTIONS")
 
+REQUEST_FIELDS = ("id", "app", "name", "expiresAt", "state", "minutes", "leaseStartedAt", "leaseEndsAt", "endedAt")
+
+def request_matches(value, a):
+    return value and value.get("authority") == a.authority and (not a.request or a.request == value.get("id")) \
+        and (not a.audience or a.audience == value.get("audience")) and (not a.app or a.app == value.get("app"))
+
+def request_result(root, a, value):
+    result = {"outcome": "request-" + value["state"],
+        "request": {key: value[key] for key in REQUEST_FIELDS if key in value}, "maximumSeconds": 3600}
+    if a.command == "request-get" and a.audience:
+        if occupied := busy_lease(root, a.audience): result["busy"] = occupied
+    return result
+
 def testing_request(root, a, provider_factory=Provider):
-    path = root / "request.json"
+    path, waiting_path, finished_path = (root / name for name in ("request.json", "waiting.json", "finished.json"))
     now = time.time()
     if not a.authority or not re.fullmatch(r"[a-f0-9]{64}", a.authority): fail("REQUEST_REQUIRED")
     value = private_read(path) if path.exists() else None
-    if value and a.command in ["request-get", "request-cancel"] and a.request == value.get("id") and a.authority == value.get("authority") and (not a.audience or a.audience == value.get("audience")) and value.get("state") in ["closed", "cancelled"]:
-        if a.command == "request-cancel": value["state"] = "cancelled"
-        return {"outcome": "request-" + value["state"], "request": {k: value[k] for k in ["id", "app", "name", "expiresAt", "state", "minutes"] if k in value}, "maximumSeconds": 3600}
+    waiting = private_read(waiting_path) if waiting_path.exists() else None
+    occupied = busy_lease(root)
     active = value and value.get("authority") == a.authority and value.get("createdAt", now + 1) <= now < value.get("expiresAt", 0) and value.get("state") in ["pending", "approved", "consumed"]
+    waiting_active = waiting and waiting.get("authority") == a.authority and now < waiting.get("expiresAt", 0)
+    if waiting and value and value["id"] == waiting["id"]:
+        # Recover if promotion wrote the active request before interruption.
+        waiting_path.unlink()
+        waiting_active = False
+    if waiting_active and not occupied and not active:
+        profile = read_profile(root)
+        if waiting["deviceId"] == profile["deviceId"]:
+            if value and value.get("state") in ["closed", "cancelled"]:
+                private_write(finished_path, value)
+            value = {**waiting, "state": "pending", "expiresAt": now + 300}
+            private_write(path, value)
+            waiting_path.unlink()
+            active, waiting_active = True, False
     if a.command == "request-create":
-        if (root / "session.json").exists() or active: fail("SESSION_BUSY")
+        if occupied and not a.queue: lease_busy(occupied)
+        if waiting_active or (active and not occupied):
+            if occupied: lease_busy(occupied)
+            fail("SESSION_BUSY")
         installed = private_read(root / "installation.json") if (root / "installation.json").exists() else {}
         if installed.get("version") != BOUNDED_VERSION: fail("BOUNDED_SETUP_REQUIRED")
         profile = read_profile(root)
         if not a.app or not BUNDLE.fullmatch(a.app) or a.app.startswith("com.apple.") or not a.name or not 1 <= len(a.name) <= 80: fail("INVALID_OPTIONS")
         try: uuid.UUID(a.audience)
         except (ValueError, TypeError, AttributeError): fail("INVALID_OPTIONS")
-        value = {"id": str(uuid.uuid4()), "app": a.app, "name": a.name, "authority": a.authority,
+        pending = {"id": str(uuid.uuid4()), "app": a.app, "name": a.name, "authority": a.authority,
             "audience": a.audience, "deviceId": profile["deviceId"], "createdAt": now, "expiresAt": now + 300, "state": "pending"}
-        private_write(path, value)
-    else:
-        if not active or (a.request and value["id"] != a.request) or (a.app and value["app"] != a.app) or (a.audience and value["audience"] != a.audience): fail("REQUEST_REQUIRED")
-        if a.command == "request-approve":
-            if a.audience != value["audience"]: fail("REQUEST_REQUIRED")
-            minutes = 10 if a.minutes is None else a.minutes
-            if minutes not in DURATIONS: fail("INVALID_OPTIONS")
-            if value["state"] != "pending" and minutes != value.get("minutes", 10): fail("REQUEST_REQUIRED")
-            if value["state"] == "pending":
-                value["state"] = "approved"
-                value["minutes"] = minutes
-                private_write(path, value)
-        elif a.command == "request-cancel":
-            if value["state"] in ["approved", "consumed"]:
-                session = private_read(root / "session.json") if (root / "session.json").exists() else {}
-                if session and session.get("request") != value["id"]: fail("SESSION_BUSY")
-                if value["state"] == "consumed" and not session: fail("REQUEST_REQUIRED")
-                profile = read_profile(root)
-                if profile["deviceId"] != value["deviceId"]: fail("DEVICE_CHANGED")
-                close_runner(provider_factory(root, profile), profile, root, allow_unleased=True)
-            value["state"] = "cancelled"
+        if occupied:
+            pending.update(state="waiting", expiresAt=max(now, occupied["leaseEndsAt"]) + 300)
+            private_write(waiting_path, pending)
+        else:
+            if value and value.get("state") in ["closed", "cancelled"]:
+                private_write(finished_path, value)
+            private_write(path, pending)
+        result = request_result(root, a, pending)
+        if occupied: result["busy"] = occupied
+        return result
+    if waiting_active and request_matches(waiting, a) and (a.request or not request_matches(value, a)):
+        if a.command == "request-approve": fail("APPROVAL_REQUIRED")
+        if a.command == "request-cancel":
+            if not a.request: fail("REQUEST_REQUIRED")
+            waiting_path.unlink()
+            waiting.update(state="cancelled", endedAt=now)
+        return request_result(root, a, waiting)
+    if a.request and a.command in ["request-get", "request-cancel"]:
+        terminal = value if request_matches(value, a) else private_read(finished_path) if finished_path.exists() else None
+        if request_matches(terminal, a) and terminal.get("state") in ["closed", "cancelled"]:
+            if a.command == "request-cancel":
+                terminal["state"] = "cancelled"
+                private_write(path if terminal is value else finished_path, terminal)
+            return request_result(root, a, terminal)
+    if not active or not request_matches(value, a):
+        raise ControlError("REQUEST_REQUIRED", busy=busy_lease(root, a.audience) if a.audience else None)
+    if a.command == "request-approve":
+        if a.audience != value["audience"]: fail("REQUEST_REQUIRED")
+        minutes = 10 if a.minutes is None else a.minutes
+        if minutes not in DURATIONS: fail("INVALID_OPTIONS")
+        if value["state"] != "pending" and minutes != value.get("minutes", 10): fail("REQUEST_REQUIRED")
+        if value["state"] == "pending":
+            if occupied: lease_busy(busy_lease(root, a.audience))
+            value["state"] = "approved"
+            value["minutes"] = minutes
             private_write(path, value)
-    return {"outcome": "request-" + value["state"], "request": {k: value[k] for k in ["id", "app", "name", "expiresAt", "state", "minutes"] if k in value}, "maximumSeconds": 3600}
+    elif a.command == "request-cancel":
+        if value["state"] in ["approved", "consumed"]:
+            session = private_read(root / "session.json") if (root / "session.json").exists() else {}
+            if session and session.get("request") != value["id"]: fail("SESSION_BUSY")
+            if value["state"] == "consumed" and not session: fail("REQUEST_REQUIRED")
+            profile = read_profile(root)
+            if profile["deviceId"] != value["deviceId"]: fail("DEVICE_CHANGED")
+            close_runner(provider_factory(root, profile), profile, root, allow_unleased=True)
+        value.update(state="cancelled", endedAt=now)
+        private_write(path, value)
+    return request_result(root, a, value)
 
 def close_runner(provider, profile, root, allow_unleased=False):
     session = private_read(root / "session.json") if (root / "session.json").exists() else {}
@@ -302,7 +376,7 @@ def close_runner(provider, profile, root, allow_unleased=False):
     if session.get("request") and (root / "request.json").exists():
         request = private_read(root / "request.json")
         if request.get("id") == session["request"]:
-            request["state"] = "closed"
+            request.update(state="closed", endedAt=time.time())
             private_write(root / "request.json", request)
     if (root / "session.json").exists(): (root / "session.json").unlink()
     return {"outcome": "session-closed", "runnerStopped": True}
@@ -316,7 +390,7 @@ def execute(args, root, provider_factory=Provider):
         "type": {"session", "text", "text_file", "observation", "clear", "submit"},
         "record-scope": {"session"},
         "scroll": {"session", "observation", "direction"}, "screenshot": {"session"}, "close": {"session"},
-        "request-create": {"app", "name", "authority", "audience"}, "request-get": {"app", "request", "authority", "audience"},
+        "request-create": {"app", "name", "authority", "audience", "queue"}, "request-get": {"app", "request", "authority", "audience"},
         "request-approve": {"request", "authority", "audience", "minutes"}, "request-cancel": {"request", "authority", "audience"},
     }
     if any(k != "command" and v is not None and v is not False and k not in allowed[a.command] for k,v in vars(a).items()): fail("INVALID_OPTIONS")
@@ -360,6 +434,8 @@ def execute(args, root, provider_factory=Provider):
             private_write(root / "profile.json", profile); read_profile(root)
             return {"outcome": "configured", "configured": True, "provider": "ictrl", "version": VERSION}
         profile = read_profile(root)
+        if a.command in ["check", "open"]:
+            if occupied := busy_lease(root): lease_busy(occupied)
         provider = provider_factory(root, profile)
         if a.command == "check":
             try: info = checked_info(provider, profile)
@@ -373,7 +449,6 @@ def execute(args, root, provider_factory=Provider):
                 "automaticStopOnPhone": phone_lifetime(info) is not None}
         if a.command == "open":
             if not a.app or not BUNDLE.fullmatch(a.app) or a.app.startswith("com.apple."): fail("INVALID_OPTIONS")
-            if (root / "session.json").exists(): fail("SESSION_BUSY")
             minutes = 10 if a.minutes is None else a.minutes
             if not 1 <= minutes <= 60: fail("INVALID_OPTIONS")
             info = checked_info(provider, profile)
@@ -394,12 +469,15 @@ def execute(args, root, provider_factory=Provider):
                 minutes = chosen if a.minutes is None else a.minutes
             elif a.authority: fail("INVALID_OPTIONS")
             seconds = min(minutes * 60, max(0, remaining - 2)) if remaining is not None else minutes * 60
-            session = {"id": secrets.token_hex(16), "app": a.app, "expiresAt": time.time() + seconds,
+            started = time.time()
+            session = {"id": secrets.token_hex(16), "app": a.app, "startedAt": started, "expiresAt": started + seconds,
                 "automaticStopOnPhone": remaining is not None}
-            if a.request: session["request"] = a.request
+            if a.request:
+                session.update(request=a.request, name=request["name"], audience=request["audience"])
             private_write(root / "session.json", session)
             if a.request:
                 request["state"] = "consumed"
+                request.update(leaseStartedAt=started, leaseEndsAt=session["expiresAt"])
                 request["expiresAt"] = session["expiresAt"]
                 private_write(root / "request.json", request)
             try:
@@ -492,6 +570,9 @@ def main():
         result = execute(request["args"], Path(request["stateRoot"]))
     except ControlError as error:
         result = {"outcome": "needs-user-action", "code": "APP_CONTROL_" + error.code, "guidance": GUIDANCE[error.code]}
+        if error.busy:
+            result["busy"] = error.busy
+            if error.code == "SESSION_BUSY": result["guidance"] = busy_guidance(error.busy)
     except BaseException:
         # Provider exceptions may contain tokens, addresses or typed text. Never echo them.
         result = {"outcome": "needs-user-action", "code": "APP_CONTROL_UNAVAILABLE", "guidance": GUIDANCE["UNAVAILABLE"]}

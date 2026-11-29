@@ -35,6 +35,7 @@ export function createTestingRequests({
           request: { type: "string" },
           minutes: { type: "string" },
           "notification-device": { type: "string" },
+          queue: { type: "boolean" },
         },
       });
       if (command === "open") {
@@ -89,11 +90,21 @@ export function createTestingRequests({
           build.app.name || values.app,
           "--audience",
           devices[0].id,
+          ...(values.queue ? ["--queue"] : []),
         ],
         scope,
       );
       if (created.outcome === "needs-user-action") return created;
       const request = created.request;
+      if (request.state === "waiting")
+        return {
+          schemaVersion: 1,
+          outcome: "waiting-for-lease",
+          request: request.id,
+          expiresAt: request.expiresAt,
+          busy: created.busy,
+          guidance: "This request becomes available for owner approval after the active test stops.",
+        };
       const status = provider.status();
       const sent = await provider.send({
         token: devices[0].token,
@@ -192,7 +203,7 @@ export async function handleTestingRequestRoutes({
         url.searchParams.get("deviceId"),
       );
       if (result.code === "APP_CONTROL_REQUEST_REQUIRED")
-        result = { schemaVersion: 1, outcome: "no-pending-request" };
+        result = { schemaVersion: 1, outcome: "no-pending-request", ...(result.busy ? { busy: result.busy } : {}) };
     } else {
       const body = await readJson(req, { maxBytes: 2048 });
       if (

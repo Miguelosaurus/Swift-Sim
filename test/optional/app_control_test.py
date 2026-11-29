@@ -159,7 +159,35 @@ class ControlTests(unittest.TestCase):
         opened=self.opened()
         self.assertTrue(opened['automaticStopOnPhone']);self.assertEqual(opened['expiresInSeconds'],478)
         self.assertNotIn('config',[m for m,_ in self.fake.calls])
-        self.assertTrue(self.run_control('check')['automaticStopOnPhone'])
+        with self.assertRaises(c.ControlError) as blocked:
+            self.run_control('check')
+        self.assertEqual(blocked.exception.busy["app"], APP)
+        self.assertEqual(blocked.exception.busy["state"], "active")
+        self.assertEqual(blocked.exception.busy["leaseEndsAt"] - blocked.exception.busy["startedAt"], 478)
+
+    def test_waiting_request_needs_fresh_approval_after_confirmed_stop(self):
+        current = self.request()
+        scope = ['--authority', 'a'*64]
+        audience = ['--audience', '00000000-0000-4000-8000-000000000001']
+        self.run_control('request-approve', '--request', current, *scope, *audience)
+        opened = self.run_control('open', '--app', APP, '--request', current, *scope)
+        create = ['request-create', '--app', 'dev.other.target', '--name', 'Second App', *scope, *audience]
+        self.fake.calls = []
+        with self.assertRaises(c.ControlError) as blocked:
+            self.run_control(*create)
+        self.assertEqual(blocked.exception.busy["name"], "Fixture")
+        self.assertEqual(self.fake.calls, [])
+        queued = self.run_control(*create, '--queue')
+        pending = queued["request"]["id"]
+        self.assertEqual(queued["outcome"], "request-waiting")
+        self.code('APPROVAL_REQUIRED', lambda: self.run_control('request-approve', '--request', pending, *scope, *audience))
+        self.code('REQUEST_REQUIRED', lambda: self.run_control('request-get', '--request', pending, *scope, '--audience', 'other'))
+        self.code('SESSION_BUSY', lambda: self.run_control(*create, '--queue'))
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            self.assertTrue(self.run_control('close', '--session', opened["session"])["runnerStopped"])
+        self.assertEqual(self.run_control('request-get', '--request', pending, *scope)["outcome"], "request-pending")
+        self.assertEqual(self.run_control('request-get', '--request', current, *scope, *audience)["outcome"], "request-closed")
+        self.code('APPROVAL_REQUIRED', lambda: self.run_control('open', '--app', 'dev.other.target', '--request', pending, *scope))
     def test_bounded_claim_requires_capability_and_finite_remaining_time(self):
         self.configure();self.fake.version=c.BOUNDED_VERSION
         self.code('UPDATE_REQUIRED',lambda:self.run_control('check'))

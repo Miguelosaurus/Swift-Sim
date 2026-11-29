@@ -435,7 +435,7 @@ final class ActivityCenter: ObservableObject {
     // On-demand only: ordinary activity refresh/registration never calls these.
     func testingRequest(
         id: String? = nil, app: String? = nil, expectedMacID: String? = nil, restoring handoff: AppTestingHandoff? = nil
-    ) async throws -> (request: AppTestingRequest?, macID: String) {
+    ) async throws -> (request: AppTestingRequest?, macID: String, busy: AppTestingBusy?) {
         guard let mac else { throw URLError(.userAuthenticationRequired) }
         let expected = generation
         if cache.installationId == nil { await refresh(fromBeginning: true) }
@@ -448,14 +448,19 @@ final class ActivityCenter: ObservableObject {
         if let app { items.append(.init(name: "app", value: app)) }
         url = url.appending(queryItems: items)
         let data = try await request(url: url, method: "GET", body: nil, mac: mac)
-        struct Envelope: Decodable { let macID: String; let request: AppTestingRequest?; let maximumSeconds: Int? }
+        struct Envelope: Decodable {
+            let macID: String
+            let request: AppTestingRequest?
+            let maximumSeconds: Int?
+            let busy: AppTestingBusy?
+        }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
         guard isCurrent(mac, expected), value.macID == installation, value.macID == testingMacID else { throw URLError(.badServerResponse) }
         if let item = value.request {
             guard [600, 3600].contains(value.maximumSeconds ?? 0), item.isValid,
                   requestID == nil || requestID == item.id, app == nil || app == item.app else { throw URLError(.badServerResponse) }
         }
-        return (value.request, installation)
+        return (value.request, installation, value.busy.flatMap { $0.isValid ? $0 : nil })
     }
 
     var testingMacID: String? { cache.installationId }

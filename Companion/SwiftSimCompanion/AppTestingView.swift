@@ -20,6 +20,7 @@ struct AppTestingView: View {
     @State private var problem: SupportIssue?
     @State private var returned = false
     @State private var request: AppTestingRequest?
+    @State private var busy: AppTestingBusy?
     @State private var requestMacID: String?
     @State private var approvalToRetry: AppTestingHandoff?
     @State private var restoredApproval: AppTestingHandoff?
@@ -50,6 +51,7 @@ struct AppTestingView: View {
         if approved { return "Stop testing" }
         if requestLoadFailed || approvalToRetry != nil { return "Retry" }
         if requestEnded { return "Test ended" }
+        if busy != nil || request?.state == "waiting" { return "Waiting for the active test" }
         if let request { return request.canAllow ? "Allow testing" : "Test ended" }
         return "Open testing app"
     }
@@ -84,6 +86,7 @@ struct AppTestingView: View {
                     guard !Task.isCancelled else { return }
                     request = result.request
                     requestMacID = result.macID
+                    busy = result.busy
                     approved = request?.isApproved == true
                 } catch {
                     requestLoadFailed = true
@@ -115,8 +118,8 @@ struct AppTestingView: View {
                 clearHandoff()
                 showProblem("Testing hasn't opened", message: "Check the iPhone approval prompts before trying again.")
             }
-            .task(id: approved && scenePhase == .active ? request?.id : nil) {
-                await monitorApprovedRequest()
+            .task(id: monitoredRequest) {
+                await monitorTesting()
             }
             .onChange(of: sessionStore.appTestingReturnURL) { _, _ in advanceApproval() }
             .onChange(of: sessionStore.appTestingAutoAllowRequestID) { _, _ in advanceApproval() }
@@ -135,17 +138,26 @@ struct AppTestingView: View {
         if !resumeApprovalWhenActive(), !consumeReturn() { autoStart() }
     }
 
-    private func monitorApprovedRequest() async {
-        guard approved, scenePhase == .active, let item = request, let macID = requestMacID else { return }
+    private var monitoredRequest: String? {
+        guard scenePhase == .active, approved || busy != nil || request?.state == "waiting" else { return nil }
+        return request?.id ?? appBundleID ?? "testing"
+    }
+
+    private func monitorTesting() async {
+        guard monitoredRequest != nil, let macID = requestMacID else { return }
         while !Task.isCancelled {
-            if !launching, let result = try? await sessionStore.activity.testingRequest(id: item.id, app: item.app, expectedMacID: macID) {
-                guard !Task.isCancelled, !launching, request?.id == item.id else { return }
+            let item = request
+            if !launching, let result = try? await sessionStore.activity.testingRequest(
+                id: item?.id, app: item?.app ?? appBundleID, expectedMacID: macID
+            ) {
+                guard !Task.isCancelled, !launching, request?.id == item?.id else { return }
+                busy = result.busy
                 request = result.request
-                if result.request?.isApproved != true {
+                if approved && result.request?.isApproved != true {
                     approved = false
                     requestEnded = true
                     problem = nil
-                    message = "Test ended."
+                    message = "Testing finished."
                     return
                 }
             }
@@ -203,8 +215,13 @@ struct AppTestingView: View {
             .buttonStyle(.plain)
             .cardSurface(cornerRadius: 16, tint: (approved ? Color.red : Color.blue).opacity(0.16), interactive: !launching)
             .disabled(!canInteract || checkingRequest || launching || requestEnded ||
+                      (!approved && busy != nil) ||
                       (request != nil && !approved && !requestLoadFailed && approvalToRetry == nil && request?.canAllow != true))
             if let problem { SupportIssueView(issue: problem) }
+            if !approved, let busy {
+                Label(busy.title, systemImage: "clock")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if let message {
                 Label(message, systemImage: returned ? "checkmark.circle" : "info.circle")
                     .font(.subheadline)
@@ -233,14 +250,14 @@ struct AppTestingView: View {
     }
 
     private func autoStart() {
-        guard canInteract, !checkingRequest, !launching, !approved, !requestLoadFailed,
+        guard canInteract, !checkingRequest, !launching, !approved, !requestLoadFailed, busy == nil,
               let request, request.canAllow, sessionStore.appTestingAutoAllowRequestID == request.id else { return }
         sessionStore.appTestingAutoAllowRequestID = nil
         start()
     }
 
     private func start() {
-        guard canInteract, !checkingRequest, !launching, !requestEnded else { return }
+        guard canInteract, !checkingRequest, !launching, !requestEnded, approved || busy == nil else { return }
         problem = nil
         message = nil
         if requestLoadFailed {
@@ -255,7 +272,8 @@ struct AppTestingView: View {
                     try await sessionStore.activity.cancelTesting(request, macID: requestMacID)
                     approved = false
                     self.request = nil
-                    message = "Test ended."
+                    busy = nil
+                    message = "Testing finished."
                 } catch {
                     showProblem("Stop isn't confirmed", message: "Testing may still be running. Tap Stop Server in the testing app's notification.", diagnostic: error.localizedDescription)
                 }

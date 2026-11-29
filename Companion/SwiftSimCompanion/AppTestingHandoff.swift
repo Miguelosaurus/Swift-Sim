@@ -83,16 +83,39 @@ struct AppTestingRequest: Codable, Equatable {
     let expiresAt: TimeInterval
     let state: String
     var minutes: Int? = nil
+    var leaseStartedAt: TimeInterval? = nil
+    var leaseEndsAt: TimeInterval? = nil
+    var endedAt: TimeInterval? = nil
 
     var isValid: Bool {
         UUID(uuidString: id) != nil && id.count == 36 && !app.isEmpty && app.count <= 256
             && app.range(of: #"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$"#, options: .regularExpression) != nil
             && !app.hasPrefix("com.apple.") && !name.isEmpty && name.count <= 80
-            && expiresAt.isFinite && ["pending", "approved", "consumed", "cancelled", "closed"].contains(state)
+            && expiresAt.isFinite && ["waiting", "pending", "approved", "consumed", "cancelled", "closed"].contains(state)
             && (minutes == nil || [5, 10, 30, 60].contains(minutes!))
     }
     var canAllow: Bool { isValid && Date().timeIntervalSince1970 < expiresAt && ["pending", "approved"].contains(state) }
     var isApproved: Bool { state == "approved" || state == "consumed" }
+}
+
+struct AppTestingBusy: Decodable, Equatable {
+    let app: String
+    let name: String
+    let startedAt: TimeInterval?
+    let leaseEndsAt: TimeInterval
+    let state: String
+
+    var isValid: Bool {
+        !name.isEmpty && name.count <= 256 && app.count <= 256
+            && leaseEndsAt.isFinite && (startedAt?.isFinite ?? true)
+            && ["active", "ending"].contains(state)
+    }
+
+    var title: String {
+        if state == "ending" { return "Waiting for \(name) testing to stop" }
+        let deadline = Date(timeIntervalSince1970: leaseEndsAt).formatted(date: .omitted, time: .shortened)
+        return "Busy until \(deadline) · \(name)"
+    }
 }
 
 struct AppTestingPushTarget: Hashable {
