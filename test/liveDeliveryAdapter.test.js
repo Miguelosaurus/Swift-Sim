@@ -258,6 +258,22 @@ function completeCallbackFixture(f) {
       encoding_matches: true, implementation_in_patch: true, previous_implementation_changed: true, verified: true }] };
 }
 
+test("a matched post-load native failure stops apply polling without becoming a retry or success", async () => {
+  const f = await fixture();
+  try {
+    const report = { ...completeCallbackFixture(f), succeeded: false, applied: false, state_uncertain: true,
+      admission: "uncertain-after-load", error_code: "PREPARED_REPLACEMENT_COVERAGE_UNPROVEN" };
+    const observed = await f.adapter.inspect(f.record);
+    f.setResult({ success: true, data: { state: "completed", report } });
+    f.calls.length = 0;
+    assert.deepEqual(await f.adapter.apply(f.record, observed), { uncertain: report.error_code });
+    assert.deepEqual(f.calls.map(call => call.action), ["inject_prepared"]);
+    assert.equal(await f.adapter.receipt(f.record, observed), null);
+    f.setResult({ success: true, data: { state: "completed", report: { ...report, attempt_id: "old-attempt" } } });
+    assert.equal(await f.adapter.apply(f.record, observed), null);
+  } finally { f.cleanup(); }
+});
+
 test("preserved refresh negotiates both peers and cannot borrow an ordinary remount receipt", async () => {
   const f = await fixture();
   try {

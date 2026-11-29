@@ -57,6 +57,62 @@ async function begin(f, requestId = "request-1", currentRevision = 0) {
 }
 function proof(requestId = "request-1", revision = 1, refreshed = true) { return { requestId, sessionIdentity: scope.sessionIdentity, binaryIdentity: scope.binaryIdentity, applied: true, refreshed, revision, patchDigest: requestId }; }
 
+test("cancelling a compiling request fences its abandoned compiler claim", async () => {
+  const f = fixture();
+  try {
+    await queued(f);
+    const claim = await f.queue.claimNext({ scope, currentRevision: 0, workerId: "compiler" });
+    const cancelled = await f.queue.cancel("request-1");
+    assert.equal(cancelled.reasonCode, "QUEUE_CANCELLED");
+    assert.equal(cancelled.claim, null);
+    assert.deepEqual(await f.queue.cancel("request-1"), cancelled);
+    await assert.rejects(f.queue.transition("request-1", { claimToken: claim.claim.token, state: "waiting-for-device",
+      preparedPatch: { path: "private-compiled-artifact", patchDigest: "request-1" } }));
+    assert.equal(await f.queue.claimNext({ scope, currentRevision: 0, workerId: "new-worker" }), null);
+  } finally { f.cleanup(); }
+});
+
+test("an unconfirmed predecessor times out a dependent request while preserving the apply fence", async () => {
+  const f = fixture();
+  try {
+    await queued(f); await prepare(f);
+    const token = await begin(f);
+    await assert.rejects(f.queue.cancel("request-1"), { code: "QUEUE_CANCEL_UNSAFE" });
+    await f.queue.transition("request-1", { claimToken: token, state: "uncertain" });
+    await queued(f, "request-2", [{ ...sources[0], beforeSource: sources[0].afterSource, afterSource: sources[0].beforeSource }]);
+    await prepare(f, "request-2");
+    assert.equal(await f.queue.claimNext({ scope, currentRevision: 1, deviceConnected: true, foreground: true, workerId: "applier" }), null);
+    assert.equal(f.queue.get("request-2").reasonCode, "QUEUE_PREDECESSOR_PENDING");
+    f.tick(30_001);
+    assert(f.queue.pollingSnapshot().nextSweepAt <= 31_001);
+    await f.queue.sweepExpired();
+    assert.equal(f.queue.get("request-2").reasonCode, "QUEUE_PREDECESSOR_UNCONFIRMED");
+    assert.equal(f.queue.get("request-2").state, "failed");
+    assert.equal(f.queue.get("request-1").state, "uncertain");
+    assert.equal(await f.queue.claimNext({ scope, currentRevision: 1, deviceConnected: true, foreground: true, workerId: "applier" }), null);
+    const recovered = await f.queue.rebaseForProcess({ scope: { ...scope, sessionIdentity: "fresh-process" }, currentRevision: 0, verified: true });
+    assert.equal(recovered.record, null, "the exact accepted revert must survive the timeout and cancel the old intent");
+    assert.equal(recovered.netNoChange, true);
+  } finally { f.cleanup(); }
+});
+
+test("cancelling a predecessor recompiles a separate edit without the cancelled source", async () => {
+  const f = fixture();
+  try {
+    await queued(f); await prepare(f);
+    const separate = { path: "Other.swift", beforeSource: "let value = 1", afterSource: "let value = 2" };
+    await queued(f, "request-2", [separate]); await prepare(f, "request-2");
+    await f.queue.cancel("request-1");
+    const successor = f.queue.get("request-2");
+    assert.equal(successor.state, "queued");
+    assert.equal(successor.predecessorRequestId, "");
+    assert.equal(successor.preparedPatch, null);
+    assert.deepEqual(f.queue.compilationRecord("request-2").files.map(file => file.path), [separate.path]);
+    await prepare(f, "request-2");
+    assert(await begin(f, "request-2"));
+  } finally { f.cleanup(); }
+});
+
 test("shared helper follow-ups compile preceding consumers without accepting future intent", async () => {
   const f = fixture();
   try {

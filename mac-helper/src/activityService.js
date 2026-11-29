@@ -6,6 +6,7 @@ import { normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
 
 const LIVE_PENDING = new Set(["queued", "compiling", "waiting-for-device", "waiting-for-foreground", "applying", "applied"]);
 const BUILD_PENDING = new Set(["queued", "validating", "preparing", "archiving", "building", "exporting", "delivering"]);
+const LIVE_UNCONFIRMED = new Set(["LIVE_WORKER_UNAVAILABLE", "LIVE_ENGINE_OBSERVATION_STALE", "LIVE_READINESS_UNAVAILABLE", "LIVE_ENGINE_UNAVAILABLE"]);
 
 export function activityLiveDeliveryView(queue) {
   const records = queue.pollingSnapshot().records;
@@ -15,7 +16,7 @@ export function activityLiveDeliveryView(queue) {
   return records.map((record) => readiness.has(record.requestId) ? { ...record, readiness: readiness.get(record.requestId) } : record);
 }
 
-export function createActivityService({ store, provider = createApnsProvider(), getPairing, listBuilds = () => [], listLiveDeliveries = () => [], readInstallPresentations = () => new Map(), now = () => Date.now() } = {}) {
+export function createActivityService({ store, provider = createApnsProvider(), getPairing, listBuilds = () => [], listLiveDeliveries = () => [], wakeLiveReadiness = () => {}, readInstallPresentations = () => new Map(), now = () => Date.now() } = {}) {
   if (!store || typeof getPairing !== "function") throw new TypeError("Activity service requires a store and current pairing authority.");
   let running; let refreshing; let deliveryStatuses = {}; let statusEpoch = ""; let statusAt = 0; let stopped = false; const cancellation = new AbortController();
   function authority() {
@@ -32,7 +33,9 @@ export function createActivityService({ store, provider = createApnsProvider(), 
       const pairing = authority(); const status = providerState();
       const snapshot = store.snapshot();
       const builds = listBuilds();
-      const { entries, observations, presentations } = activitySnapshotEvents({ builds, installations: readInstallPresentations(builds), liveDeliveries: listLiveDeliveries(), previous: snapshot.observations, knownEvents: snapshot.events, now: now() });
+      const liveDeliveries = listLiveDeliveries();
+      if (liveDeliveries.some(record => LIVE_PENDING.has(record.state) && LIVE_UNCONFIRMED.has(record.readiness?.code))) wakeLiveReadiness();
+      const { entries, observations, presentations } = activitySnapshotEvents({ builds, installations: readInstallPresentations(builds), liveDeliveries, previous: snapshot.observations, knownEvents: snapshot.events, now: now() });
       await store.sync({ entries, observations, epoch: pairing.epoch, providerGeneration: status.generation, notifyReady: status.configured === true, isCurrent: () => authority().epoch === pairing.epoch });
       deliveryStatuses = presentations; statusEpoch = pairing.epoch; statusAt = now();
       return { pairing, status };
@@ -158,9 +161,15 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     const cohortId = activityEventId(["live-cohort", record.scope?.appIdentity || "", record.scope?.binaryIdentity || record.requestId]);
     const base = { appId: presentation.appId, intentAt: parseTime(record.createdAt, now), cohortId, ...(targetAppName ? { targetAppName } : {}), requestId: record.requestId, time: parseTime(record.updatedAt || record.createdAt, now), state: String(record.state || "unknown") };
     const fault = record.readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING"].includes(record.readiness.code);
-    if (LIVE_PENDING.has(record.state) && fault) {
+    if (LIVE_PENDING.has(record.state) && LIVE_UNCONFIRMED.has(record.readiness?.code)) {
+      add(`live:${record.requestId}`, { ...base, state: record.readiness.code, kind: "queued", title: title("Checking Mac status"), message: "Swift Sim is waiting for a current delivery status from your Mac.", notify: false });
+    }
+    else if (LIVE_PENDING.has(record.state) && fault) {
       const mismatch = ["LIVE_CAPTURE_MISMATCH", "LIVE_TARGET_APP_MISMATCH"].includes(record.readiness.code);
-      add(`live:${record.requestId}`, { ...base, state: record.readiness.code, time: parseTime(record.readiness.changedAt, base.time), kind: "attention", title: title(mismatch ? "Check app version" : "Update needs your Mac"), message: mismatch ? "This update needs its matching app version. Check Swift Sim on your Mac before continuing." : "Hot reload is paused. Check Swift Sim on your Mac to continue this update." });
+      add(`live:${record.requestId}`, { ...base, state: record.readiness.code, time: parseTime(record.readiness.changedAt, base.time), kind: "attention", title: title(mismatch ? "Check app version" : "Check live update"), message: mismatch ? "This update needs its matching app version. Check Swift Sim on your Mac before continuing." : "Open Swift Sim to see what this update needs." });
+    }
+    else if (LIVE_PENDING.has(record.state) && ["QUEUE_PREDECESSOR_PENDING", "QUEUE_AMBIGUOUS_PREDECESSOR"].includes(record.reasonCode)) {
+      add(`live:${record.requestId}`, { ...base, state: record.reasonCode, kind: "queued", title: title("Waiting for an earlier update"), message: "Swift Sim is checking the result of an earlier update.", notify: false });
     }
     else if (LIVE_PENDING.has(record.state)) {
       const waiting = ["waiting-for-device", "waiting-for-foreground"].includes(record.state) && /^[a-f0-9]{64}$/.test(record.preparedPatch?.patchDigest || "");

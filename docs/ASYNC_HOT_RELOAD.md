@@ -33,6 +33,12 @@ For a queued request, check its returned ID without sending the edit again:
 swift-sim live-delivery-status --request "<request-id>"
 ```
 
+Cancel an individual request before native application with
+`swift-sim live-delivery-cancel --request "<request-id>"`. If an earlier request
+may already have altered the running process, Swift Sim holds its successor
+while checking for the exact receipt. After that window, restart the Debug app
+before sending another update from the installed baseline.
+
 `queued`, `compiling`, `waiting-for-device`, `waiting-for-foreground`, `applying`, and `applied` are not yet a confirmed refresh. `refreshed` or `hot-reloaded` confirms the matching replacement and refresh. `failed` or `uncertain` needs attention; follow the returned guidance. A later failure of a queued edit appears as `previousFailure` on the agent's next delivery for that app and is explained in Companion. Do not repeatedly submit the same edit. See [troubleshooting](TROUBLESHOOTING.md#a-live-edit-did-not-appear).
 
 ## Recovery and compatibility

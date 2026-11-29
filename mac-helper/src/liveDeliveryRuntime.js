@@ -96,9 +96,13 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
     return result;
   }
 
+  function refreshHeartbeat() {
+    return stopping ? undefined : queue.observeWorker?.({ workerId, ...work }).catch(() => {});
+  }
+
   function runOnce() {
     if (stopping) return Promise.resolve({ processed: false });
-    const heartbeat = queue.observeWorker?.({ workerId, ...work }).catch(() => {});
+    const heartbeat = refreshHeartbeat();
     if (running) { const active = running; return heartbeat ? heartbeat.then(() => active) : active; }
     running = Promise.resolve(heartbeat).then(tick).finally(() => { running = null; });
     return running;
@@ -207,6 +211,7 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
             const preparedPatch = await adapter.prepare(queue.compilationRecord?.(record.requestId) || record, { cancellationSignal: cancellation.signal });
             await queue.transition(record.requestId, { claimToken, state: matched && observed.connected && (!observed.foreground || !observed.rootReady) ? "waiting-for-foreground" : "waiting-for-device", preparedPatch });
           } catch (error) {
+            if (queue.get(record.requestId)?.claim?.token !== claimToken) return { processed: false };
             if (stopping) {
               await queue.transition(record.requestId, { claimToken, state: "waiting-for-device", reasonCode: "QUEUE_WORKER_STOPPED" });
               return { processed: false };
@@ -234,6 +239,7 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
         try {
           await queue.transition(record.requestId, { claimToken, state: "applying", scope: current.scope, currentRevision: current.revision });
         } catch (error) {
+          if (error?.code === "QUEUE_STALE_CLAIM") return { processed: false };
           if (error?.code !== "QUEUE_LIMIT_REACHED") throw error;
           await queue.transition(record.requestId, { claimToken, state: "failed", reasonCode: "QUEUE_LIMIT_REACHED" });
           return { processed: true, requestId: record.requestId };
@@ -244,8 +250,8 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
           if (proof?.noEffect) {
             await queue.releaseNoEffect(record.requestId, { claimToken, scope: current.scope, receipt: proof.noEffect, verified: true });
             retryDeferred = true;
-          } else if (!proof) {
-            await queue.transition(record.requestId, { claimToken, state: "uncertain", reasonCode: "QUEUE_APPLY_UNCONFIRMED" });
+          } else if (!proof || proof.uncertain) {
+            await queue.transition(record.requestId, { claimToken, state: "uncertain", reasonCode: proof?.uncertain || "QUEUE_APPLY_UNCONFIRMED" });
           } else {
             await queue.transition(record.requestId, { claimToken, state: proof.refreshed ? "refreshed" : "applied", proof });
             const started = editStartedAt.get(record.requestId);
@@ -273,7 +279,7 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
     await queue.revokeDesired({ scope: binding.scope });
     return { revoked: true, message: "Automatic restoration and unclaimed queued edits for this Debug binary are revoked. An already running patch remains until the app restarts." };
   }
-  return Object.freeze({ enqueue, status, runOnce, stop, revokeDesired, queue });
+  return Object.freeze({ enqueue, status, runOnce, refreshHeartbeat, stop, revokeDesired, queue });
 }
 
 export function projectLiveDelivery(record, readiness) {
@@ -282,9 +288,11 @@ export function projectLiveDelivery(record, readiness) {
   if (INCOMPLETE.has(state)) {
     const prepared = Boolean(record.preparedPatch);
     const readinessFault = readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING"].includes(readiness.code);
-    const normalWaiting = !readinessFault && ["queued", "compiling", "waiting-for-device", "waiting-for-foreground"].includes(state);
-    const guidanceCode = readinessFault ? (["LIVE_CAPTURE_MISMATCH", "LIVE_TARGET_APP_MISMATCH"].includes(readiness.code) ? "CHECK_MATCHING_BUILD" : "CHECK_MAC") : state === "applied" ? "WAIT_FOR_REFRESH" : state === "applying" ? "WAIT_FOR_APPLICATION" : prepared ? "OPEN_TARGET_APP" : "PREPARING_UPDATE";
+    const waitingForPredecessor = ["QUEUE_PREDECESSOR_PENDING", "QUEUE_AMBIGUOUS_PREDECESSOR"].includes(record.reasonCode);
+    const normalWaiting = !readinessFault && !waitingForPredecessor && ["queued", "compiling", "waiting-for-device", "waiting-for-foreground"].includes(state);
+    const guidanceCode = readinessFault ? (["LIVE_CAPTURE_MISMATCH", "LIVE_TARGET_APP_MISMATCH"].includes(readiness.code) ? "CHECK_MATCHING_BUILD" : "CHECK_MAC") : state === "applied" ? "WAIT_FOR_REFRESH" : state === "applying" || waitingForPredecessor ? "WAIT_FOR_APPLICATION" : prepared ? "OPEN_TARGET_APP" : "PREPARING_UPDATE";
     const message = readinessFault ? readinessMessage(readiness.code)
+      : waitingForPredecessor ? "Swift Sim is checking the result of an earlier update for this app."
       : state === "applied" ? "The edit was applied; its matching refresh acknowledgement is still pending."
       : state === "applying" ? "Swift Sim is applying this request and waiting for its matching native acknowledgement."
       : prepared ? "The update is ready and waiting for the target Debug app. Open it when ready and allow a few seconds for foreground reconnection and application. Waiting while you use another app or are offline is normal."
@@ -293,6 +301,8 @@ export function projectLiveDelivery(record, readiness) {
   }
   const code = safeCode(record.reasonCode, state === "uncertain" ? "QUEUE_APPLY_UNCONFIRMED" : `QUEUE_${String(state).toUpperCase()}`);
   const message = state === "uncertain" ? "The edit's application could not be confirmed. Swift Sim will reconcile a matching receipt without applying it again."
+    : code === "QUEUE_PREDECESSOR_UNCONFIRMED" ? "An earlier update did not return a matching receipt. Start a fresh Debug process to establish a clean baseline."
+    : code === "QUEUE_CANCELLED" ? "This queued update was cancelled."
     : code === "QUEUED_MECHANISM_UNSUPPORTED" ? "The current live compiler cannot represent every changed implementation in one complete replacement. No patch was applied; this edit needs a signed build."
     : code === "QUEUED_EDIT_NOT_COMPATIBLE" ? "The background compiler rejected this edit's compatibility. No patch was applied or app rebuild started."
     : "The queued edit did not complete. No successful hot reload is claimed.";

@@ -46,7 +46,7 @@ struct SwiftSimDeliveryFeedbackState: Equatable {
     let patchDigest: String
     let baselineRevision: Int
     let sequence: Int
-    let phase: Phase
+    var phase: Phase
     let revision: Int?
     /// The Mac's estimate for this edit, sent when it starts compiling.
     var estimate: Double? = nil
@@ -161,30 +161,39 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
         let now = clock()
         timing.consume(current.phase, at: now)
         presentation = current
-        if current.phase == .preparing {
-            // A compile that never reaches the phone must not leave a glow.
-            let limit = min(60, max(10, 3 * (current.estimate ?? 3)))
-            dismissal = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(limit))
-                guard !Task.isCancelled else { return }
-                self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
-            }
+        #if canImport(UIKit)
+        if current.phase.rank == 3, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement,
+                argument: current.phase == .refreshed ? "Updated by Swift Sim" : "Swift Sim update not confirmed")
         }
-        if current.phase.rank == 3 || frozenImage != nil {
-            // Bound the hold if the receipt or final displayed frame never arrives.
-            let dismissalDelay = current.phase == .failed ? 5.0 : 10.0
-            #if canImport(UIKit)
-            if current.phase.rank == 3, UIAccessibility.isVoiceOverRunning {
-                UIAccessibility.post(notification: .announcement,
-                    argument: current.phase == .refreshed ? "Updated by Swift Sim" : "Swift Sim update not confirmed")
-            }
-            #endif
-            dismissal = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(dismissalDelay))
+        #endif
+        let timeout = current.phase == .preparing ? min(160, max(60, 3 * (current.estimate ?? 3))) : 10
+        dismissal = Task { [weak self] in
+            if current.phase != .failed {
+                try? await Task.sleep(for: .seconds(timeout))
                 guard !Task.isCancelled else { return }
-                self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
+                if current.phase.rank < 3 {
+                    self?.markPresentationUnconfirmed(requestID: current.requestID, sequence: current.sequence)
+                }
             }
+            if current.phase != .refreshed { try? await Task.sleep(for: .seconds(5)) }
+            guard !Task.isCancelled else { return }
+            self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
         }
+    }
+
+    // A presentation deadline does not alter receipt history or authorize a retry.
+    func markPresentationUnconfirmed(requestID: String, sequence: Int) {
+        guard var pending = presentation, pending.requestID == requestID, pending.sequence == sequence,
+              pending.phase.rank < 3 else { return }
+        releaseFrozenFrame()
+        pending.phase = .failed
+        presentation = pending
+        #if canImport(UIKit)
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: "Swift Sim update not confirmed")
+        }
+        #endif
     }
 
     func dismissPresentation(requestID: String, sequence: Int) {
@@ -238,8 +247,8 @@ struct SwiftSimReloadTiming {
 /// only if the edit finishes well ahead of it. Only an admitted native receipt
 /// can schedule contact at 100%.
 struct SwiftSimReloadChoreography {
-    private static let forecastReveal = 0.92
-    static let waitingReveal = 0.985
+    static let forecastReveal = 0.62
+    static let waitingReveal = 0.86
     static let minimumSweepDuration = 1.0
     static let maximumFinishDuration = 0.6
     static let waveDuration = 2.1
@@ -253,7 +262,7 @@ struct SwiftSimReloadChoreography {
     init(startedAt: TimeInterval = 0, estimatedDuration: Double = 4) {
         self.startedAt = startedAt
         let duration = estimatedDuration.isFinite ? max(Self.minimumSweepDuration, estimatedDuration * Self.lead) : 4
-        velocity = 1 / duration
+        velocity = Self.forecastReveal / duration
     }
 
     mutating func confirm(at now: TimeInterval) {
@@ -297,13 +306,14 @@ struct SwiftSimReloadChoreography {
             finished: progress >= 1, auraOpacity: max(0, 1 - progress * 2))
     }
 
-    /// Constant speed to 92%, then a soft approach to 98.5% only when the edit
-    /// is running late. The slope is continuous at the boundary.
+    /// Leave enough of the track for the uncertain part of the operation.
+    /// The late curve keeps moving without advertising a nearly complete edit.
     private func pending(elapsed: Double) -> Double {
         let linear = velocity * elapsed
         if linear <= Self.forecastReveal { return linear }
         let tail = Self.waitingReveal - Self.forecastReveal
-        return Self.forecastReveal + tail * (1 - exp(-(linear - Self.forecastReveal) / tail))
+        let overrun = linear - Self.forecastReveal
+        return Self.forecastReveal + tail * overrun / (tail + overrun)
     }
 }
 
