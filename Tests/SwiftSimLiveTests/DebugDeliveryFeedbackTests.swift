@@ -302,6 +302,59 @@ func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
 
 @MainActor
 @Test
+func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws {
+    let center = NotificationCenter()
+    let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let before = try #require(context.makeImage())
+    var contentHasChanged = false
+    var captureCount = 0
+    let observer = SwiftSimDeliveryFeedbackObserver(center: center, captureFrame: {
+        #expect(!contentHasChanged)
+        captureCount += 1
+        return before
+    })
+    func post(_ info: [AnyHashable: Any]) {
+        center.post(name: Notification.Name("SWIFT_SIM_LIVE_DELIVERY_FEEDBACK"), object: nil, userInfo: info)
+    }
+    let id = UUID().uuidString
+    // Both phases can arrive in the same run-loop turn on a warm connection.
+    post(event(id, 1, "receiving"))
+    post(event(id, 2, "applying"))
+    contentHasChanged = true
+    #expect(captureCount == 1)
+    #expect(observer.frozenImage === before)
+    post(event(id, 3, "waiting-for-refresh"))
+    var receipt = event(id, 4, "refreshed")
+    receipt["applied"] = true
+    receipt["dynamic_replacements"] = 1
+    receipt["refresh_acknowledged"] = true
+    receipt["revision"] = 5
+    post(receipt)
+
+    let state = try #require(observer.presentation)
+    #expect(state.phase == .refreshed)
+    var timeline = SwiftSimReloadVisualTimeline()
+    var sawWave = false
+    for tick in 0..<360 {
+        let sample = timeline.sampled(at: Double(tick) / 60, ready: true,
+            state: state, estimatedRemaining: observer.estimatedRemaining)
+        timeline = sample.timeline
+        sawWave = sawWave || sample.frame.waveStarted
+        #expect(observer.frozenImage === before)
+        if sample.frame.finished {
+            observer.dismissPresentation(requestID: id, sequence: state.sequence)
+            break
+        }
+    }
+    #expect(sawWave)
+    #expect(observer.frozenImage == nil)
+    #expect(observer.presentation == nil)
+}
+
+@MainActor
+@Test
 func feedbackAndPresentationDismissalDoNotAdvanceTheHostRevisionOrFabricateSuccess() {
     _ = Text("Host content").swiftSimLive()
     let before = InjectionClientExecutionState() as? [String: Any] ?? [:]
