@@ -33,6 +33,14 @@ jobs:
         env:
           SWIFT_SIM_DISABLE_CLIENT_AUTOCONNECT: "1"
         run: swift test --jobs 2 --scratch-path .build/ci-swift-sdk
+      - name: Compile SwiftSimLive for iOS Simulator
+        run: |
+          xcodebuild build \
+            -scheme SwiftSimLive \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/ci-swift-sdk-simulator \
+            CODE_SIGNING_ALLOWED=NO
       - name: Verify published engine and SDK dependencies
         if: github.event_name != 'pull_request'
         run: npm run check:engine-publication

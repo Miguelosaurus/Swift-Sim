@@ -379,7 +379,16 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
             if firstFrame && command.status == .completed { self?.lock.withLock { self?.ready = true } }
         }
         lock.withLock { readyScheduled = true; done = frame.finished }
+        #if targetEnvironment(simulator)
+        // Simulator Metal exposes completion but no drawable presentation callback.
+        if frame.finished {
+            command.addCompletedHandler { [finished] command in
+                if command.status == .completed { finished() }
+            }
+        }
+        #else
         if frame.finished { drawable.addPresentedHandler { [finished] _ in finished() } }
+        #endif
         command.present(drawable)
         command.commit()
     }
