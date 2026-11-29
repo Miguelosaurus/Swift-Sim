@@ -25,6 +25,7 @@
 		000000000000000000000110 /* AppTestingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000218 /* AppTestingView.swift */; };
 		000000000000000000000111 /* SupportIssue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000219 /* SupportIssue.swift */; };
 		000000000000000000000112 /* SupportIssueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000220 /* SupportIssueTests.swift */; };
+		000000000000000000000113 /* CompanionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000221 /* CompanionNotifications.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -50,6 +51,7 @@
 		000000000000000000000218 /* AppTestingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTestingView.swift; sourceTree = "<group>"; };
 		000000000000000000000219 /* SupportIssue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportIssue.swift; sourceTree = "<group>"; };
 		000000000000000000000220 /* SupportIssueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportIssueTests.swift; sourceTree = "<group>"; };
+		000000000000000000000221 /* CompanionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionNotifications.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXContainerItemProxy section */
@@ -101,6 +103,7 @@
 				000000000000000000000205 /* SessionStore.swift */,
 				000000000000000000000214 /* ActivityView.swift */,
 				000000000000000000000213 /* ActivityCenter.swift */,
+				000000000000000000000221 /* CompanionNotifications.swift */,
 				000000000000000000000216 /* AppIcon.swift */,
 				000000000000000000000218 /* AppTestingView.swift */,
 				000000000000000000000219 /* SupportIssue.swift */,
@@ -234,6 +237,7 @@
 				000000000000000000000105 /* SessionStore.swift in Sources */,
 				00000000000000000000010C /* ActivityView.swift in Sources */,
 				00000000000000000000010B /* ActivityCenter.swift in Sources */,
+				000000000000000000000113 /* CompanionNotifications.swift in Sources */,
 				00000000000000000000010E /* AppIcon.swift in Sources */,
 				000000000000000000000110 /* AppTestingView.swift in Sources */,
 				000000000000000000000111 /* SupportIssue.swift in Sources */,
