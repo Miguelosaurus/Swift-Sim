@@ -100,7 +100,10 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     private var subscription: AnyCancellable?
     private var dismissal: Task<Void, Never>?
     private let clock: () -> TimeInterval
+    private let captureFrame: @MainActor () -> CGImage?
     private var timing = SwiftSimReloadTiming()
+    @Published private(set) var frozenImage: CGImage?
+    private var frozenRequestID: String?
 
     var estimatedRemaining: Double {
         let phase = presentation?.phase ?? .receiving
@@ -109,42 +112,26 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     }
 
     init(center: NotificationCenter = .default,
-         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         captureFrame: (@MainActor () -> CGImage?)? = nil) {
         self.clock = clock
+        self.captureFrame = captureFrame ?? { Self.captureWindow() }
+        // The engine posts on the main thread before loading the patch.
+        // A receive(on:) hop here could snapshot after the edit was visible.
         subscription = center.publisher(for: Notification.Name("SWIFT_SIM_LIVE_DELIVERY_FEEDBACK"))
-            .receive(on: RunLoop.main)
-            .sink { [weak self] notification in self?.receive(notification.userInfo ?? [:]) }
-        #if canImport(UIKit) && os(iOS)
-        // Synchronous on the posting (main) thread: the engine posts "applying"
-        // before it queues the refresh, so this captures the pre-edit screen.
-        freezeObserver = center.addObserver(forName: Notification.Name("SWIFT_SIM_LIVE_DELIVERY_FEEDBACK"),
-                                            object: nil, queue: nil) { [weak self] notification in
-            guard Thread.isMainThread, notification.userInfo?["phase"] as? String == "applying",
-                  let requestID = notification.userInfo?["request_id"] as? String else { return }
-            if #available(iOS 17, *) { MainActor.assumeIsolated { self?.freeze(requestID: requestID) } }
-        }
-        #endif
+            .sink { [weak self] notification in
+                guard Thread.isMainThread else { return }
+                self?.receive(notification.userInfo ?? [:])
+            }
     }
 
-    #if canImport(UIKit) && os(iOS)
-    /// The pre-edit screen, shown until the ripple uncovers the new content.
-    /// The edit itself applies immediately underneath.
-    @Published private(set) var frozenFrame: UIView?
-    @Published private(set) var frozenImage: CGImage?
-    /// Media time the ripple left the top, so the reveal stays in step with it
-    /// even if the main thread delivers this late.
-    @Published private(set) var frozenRevealAt: CFTimeInterval?
-    private var freezeObserver: NSObjectProtocol?
-    private var frozenRequestID: String?
-    private var freezeWatchdog: Task<Void, Never>?
-
-    private func freeze(requestID: String) {
-        guard frozenFrame == nil, presentation?.requestID == requestID,
-              !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isReduceTransparencyEnabled,
+    private static func captureWindow() -> CGImage? {
+        #if canImport(UIKit) && os(iOS)
+        guard !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isReduceTransparencyEnabled,
               SwiftSimReloadWindowShape.motionSupported,
               let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .filter({ $0.activationState == .foregroundActive })
-                .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
+                .flatMap(\.windows).first(where: \.isKeyWindow) else { return nil }
         // One pre-edit picture: the held frame and what the ripple bends.
         let format = UIGraphicsImageRendererFormat()
         format.scale = SwiftSimReloadRipple.snapshotScale(size: window.bounds.size, nativeScale: window.screen.scale)
@@ -153,38 +140,27 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
         let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
             drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
-        guard drawn else { return }
-        frozenRequestID = requestID
-        frozenFrame = UIImageView(image: image)
-        frozenImage = image.cgImage
-        frozenRevealAt = nil
-        // Never hold a stale screen if the ripple does not arrive.
-        freezeWatchdog = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            self?.releaseFrozenFrame()
-        }
+        return drawn ? image.cgImage : nil
+        #else
+        return nil
+        #endif
     }
 
-    func revealFrozenFrame(at time: CFTimeInterval) {
-        if frozenFrame != nil, frozenRevealAt == nil { frozenRevealAt = time }
+    private func releaseFrozenFrame() {
+        frozenImage = nil; frozenRequestID = nil
     }
-
-    func releaseFrozenFrame() {
-        freezeWatchdog?.cancel()
-        frozenFrame = nil; frozenImage = nil; frozenRequestID = nil; frozenRevealAt = nil
-    }
-    #endif
 
     func receive(_ info: [AnyHashable: Any]) {
         guard reducer.consume(info), let current = reducer.current else { return }
         dismissal?.cancel()
+        if let frozenRequestID, frozenRequestID != current.requestID || current.phase == .failed { releaseFrozenFrame() }
+        if current.phase == .applying, frozenImage == nil, let frame = captureFrame() {
+            frozenRequestID = current.requestID
+            frozenImage = frame
+        }
         let now = clock()
         timing.consume(current.phase, at: now)
         presentation = current
-        #if canImport(UIKit) && os(iOS)
-        if current.phase == .failed || (frozenRequestID != nil && frozenRequestID != current.requestID) { releaseFrozenFrame() }
-        #endif
         if current.phase == .preparing {
             // A compile that never reaches the phone must not leave a glow.
             let limit = min(60, max(10, 3 * (current.estimate ?? 3)))
@@ -194,12 +170,11 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
                 self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
             }
         }
-        if current.phase.rank == 3 {
-            // The view normally dismisses on its final displayed frame. This
-            // watchdog must also allow cold renderer/capture preparation.
-            let dismissalDelay = current.phase == .refreshed ? 10.0 : 5.0
+        if current.phase.rank == 3 || frozenImage != nil {
+            // Bound the hold if the receipt or final displayed frame never arrives.
+            let dismissalDelay = current.phase == .failed ? 5.0 : 10.0
             #if canImport(UIKit)
-            if UIAccessibility.isVoiceOverRunning {
+            if current.phase.rank == 3, UIAccessibility.isVoiceOverRunning {
                 UIAccessibility.post(notification: .announcement,
                     argument: current.phase == .refreshed ? "Updated by Swift Sim" : "Swift Sim update not confirmed")
             }
@@ -214,9 +189,8 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
 
     func dismissPresentation(requestID: String, sequence: Int) {
         guard presentation?.requestID == requestID, presentation?.sequence == sequence else { return }
-        #if canImport(UIKit) && os(iOS)
+        dismissal?.cancel()
         releaseFrozenFrame()
-        #endif
         withAnimation(.easeOut(duration: 0.2)) { presentation = nil }
     }
 }
@@ -548,7 +522,6 @@ struct SwiftSimDeliveryFeedbackEffect: View {
     let state: SwiftSimDeliveryFeedbackState
     let estimatedRemaining: Double
     var onFinished: () -> Void = {}
-    var onWaveStart: (CFTimeInterval) -> Void = { _ in }
     var frozenImage: CGImage? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -573,7 +546,7 @@ struct SwiftSimDeliveryFeedbackEffect: View {
                     SwiftSimReloadProceduralFeedback(input: SwiftSimReloadRenderInput(
                         state: state, estimatedRemaining: estimatedRemaining, cornerRadius: cornerRadius,
                         lightAppearance: colorScheme == .light, active: scenePhase == .active, frozenImage: frozenImage),
-                        onUnavailable: { proceduralAvailable = false }, onFinished: onFinished, onWaveStart: onWaveStart)
+                        onUnavailable: { proceduralAvailable = false }, onFinished: onFinished)
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
                 .ignoresSafeArea()
@@ -627,9 +600,6 @@ struct SwiftSimDeliveryFeedbackEffect: View {
                 .onChange(of: frame.finished) { finished in
                     if finished { animationFinished = true; onFinished() }
                 }
-                .onChange(of: frame.waveStarted) { started in
-                    if started { onWaveStart(CACurrentMediaTime()) }
-                }
             }
             .ignoresSafeArea()
         }
@@ -656,7 +626,7 @@ struct SwiftSimReloadWindowShape: UIViewRepresentable {
 
     static var fallbackRadius: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 55 : 18 }
 
-    /// The procedural ripple is what uncovers a frozen frame.
+    /// The procedural ripple bends the held frame.
     static var motionSupported: Bool {
         #if canImport(MetalKit)
         SwiftSimReloadGPU.isAvailable
@@ -695,24 +665,18 @@ struct SwiftSimReloadWindowShape: UIViewRepresentable {
     }
 }
 
-/// Holds the pre-edit screen above the already-updated app, then uncovers the
-/// new content inside the ripple's front (same origin and speed as the shader).
+/// Holds the pre-edit screen above the updated app through the final ripple frame.
 struct SwiftSimFrozenFrame: UIViewRepresentable {
-    let snapshot: UIView
-    let revealAt: CFTimeInterval?
-    let onRevealed: () -> Void
+    let image: CGImage
 
-    func makeUIView(context: Context) -> Host { Host(snapshot: snapshot) }
-    func updateUIView(_ host: Host, context: Context) {
-        if let revealAt { host.reveal(at: revealAt, completion: onRevealed) }
-    }
+    func makeUIView(context: Context) -> Host { Host(image: image) }
+    func updateUIView(_ host: Host, context: Context) { host.update(image: image) }
 
     final class Host: UIView {
-        private let snapshot: UIView
-        private var revealing = false
+        private let snapshot: UIImageView
 
-        init(snapshot: UIView) {
-            self.snapshot = snapshot
+        init(image: CGImage) {
+            self.snapshot = UIImageView(image: UIImage(cgImage: image))
             super.init(frame: .zero)
             isUserInteractionEnabled = false
             accessibilityElementsHidden = true
@@ -720,41 +684,15 @@ struct SwiftSimFrozenFrame: UIViewRepresentable {
         }
         required init?(coder: NSCoder) { nil }
 
+        func update(image: CGImage) {
+            if snapshot.image?.cgImage !== image { snapshot.image = UIImage(cgImage: image) }
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             snapshot.frame = window.map { convert($0.bounds, from: $0) } ?? bounds
         }
 
-        func reveal(at time: CFTimeInterval, completion: @escaping () -> Void) {
-            guard !revealing else { return }
-            revealing = true
-            let frame = snapshot.frame
-            let origin = CGPoint(x: frame.midX, y: frame.minY + 5)
-            let travel = hypot(frame.width / 2, frame.height - 5)
-            let duration = SwiftSimReloadChoreography.waveDuration - SwiftSimReloadRipple.trailingDuration
-            func path(_ radius: CGFloat) -> CGPath {
-                let path = UIBezierPath(rect: frame.insetBy(dx: -1, dy: -1))
-                path.append(UIBezierPath(arcCenter: origin, radius: max(0.1, radius), startAngle: 0, endAngle: .pi * 2, clockwise: true))
-                return path.cgPath
-            }
-            let mask = CAShapeLayer()
-            mask.fillRule = .evenOdd
-            mask.path = path(travel + 2)
-            layer.mask = mask
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { completion() }
-            let animation = CABasicAnimation(keyPath: "path")
-            animation.fromValue = path(0)
-            animation.toValue = path(travel + 2)
-            animation.duration = duration
-            // Starting from the ripple's own timestamp keeps the two in step
-            // even when this arrives a few frames late.
-            animation.beginTime = mask.convertTime(time, from: nil)
-            animation.fillMode = .backwards
-            animation.timingFunction = CAMediaTimingFunction(name: .linear)
-            mask.add(animation, forKey: "reveal")
-            CATransaction.commit()
-        }
     }
 }
 #endif

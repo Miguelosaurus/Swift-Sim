@@ -14,7 +14,7 @@ struct SwiftSimReloadRenderInput {
     let cornerRadius: CGFloat
     let lightAppearance: Bool
     let active: Bool
-    /// The held pre-edit screen (iOS), bent by the ripple as it is washed away.
+    /// The pre-edit screen (iOS), held behind the ripple until it finishes.
     var frozenImage: CGImage? = nil
 
     /// macOS only; iOS bends its held pre-edit picture instead.
@@ -27,7 +27,6 @@ enum SwiftSimReloadRipple {
     static let amplitude = 38.0
     static let frequency = 18.0
     static let decay = 3.2
-    static let trailingDuration = 1.0
 
     static func texture(from image: CGImage, device: MTLDevice) -> MTLTexture? {
         // Renderer captures can have extended-range or unusual bitmap formats.
@@ -106,8 +105,6 @@ enum SwiftSimReloadGPU {
 final class SwiftSimReloadMetalView: MTKView {
     var unavailable: (() -> Void)?
     var finished: (() -> Void)?
-    var waveStarted: (() -> Void)?
-    private var waveSignaled = false
     private var rendererReady = false
     private var finishedEmitted = false
     private var visualTimeline = SwiftSimReloadVisualTimeline()
@@ -219,10 +216,6 @@ final class SwiftSimReloadMetalView: MTKView {
             ready: rendererReady, state: input.state, estimatedRemaining: input.estimatedRemaining)
         visualTimeline = sample.timeline
         let frame = sample.frame
-        if frame.waveStarted && !waveSignaled {
-            waveSignaled = true
-            DispatchQueue.main.async { [weak self] in self?.waveStarted?() }
-        }
         SwiftSimReloadShader.fill(&uniforms, size: bounds.size, input: input, frame: frame,
             elapsed: visualTimeline.elapsed, hasCapture: capture != nil)
         encoder.setRenderPipelineState(resources.pipeline)
@@ -303,14 +296,13 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     private var preEditTexture: MTLTexture?
     private var preEditImage: CGImage?
     private var timeline = SwiftSimReloadVisualTimeline()
-    private var ready = false, readyScheduled = false, waveSignaled = false, done = false, running = false
+    private var ready = false, readyScheduled = false, done = false, running = false
     private var uniforms = [SIMD4<Float>](repeating: .zero, count: 15)
     private let inFlight = DispatchSemaphore(value: 2)
     private let finished: @Sendable () -> Void
-    private let waveStarted: @Sendable (CFTimeInterval) -> Void
 
-    init(layer: CAMetalLayer, finished: @escaping @Sendable () -> Void, waveStarted: @escaping @Sendable (CFTimeInterval) -> Void) {
-        metalLayer = layer; self.finished = finished; self.waveStarted = waveStarted
+    init(layer: CAMetalLayer, finished: @escaping @Sendable () -> Void) {
+        metalLayer = layer; self.finished = finished
     }
 
     func configure(resources: SwiftSimReloadGPUResources, queue: MTLCommandQueue, empty: MTLTexture) {
@@ -321,9 +313,9 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
         let image = input.frozenImage
         let device: MTLDevice? = lock.withLock {
             self.input = input; self.size = size
-            guard let image, image !== preEditImage else { return nil }
+            guard let image, image !== preEditImage, let device = resources?.device else { return nil }
             preEditImage = image
-            return resources?.device
+            return device
         }
         guard let image, let device else { return }
         // Tens of milliseconds: on the render thread it would drop ripple frames.
@@ -352,7 +344,7 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     /// The render thread exits on its next display-link tick.
     func stop() { lock.withLock { running = false; input = nil } }
 
-    @objc private func tick(_ link: CADisplayLink) {
+    @objc private func tick(_: CADisplayLink) {
         lock.lock()
         guard running, !done, let input, input.active, size.width > 0, size.height > 0,
               let resources, let queue, let emptyTexture, inFlight.wait(timeout: .now()) == .success else { lock.unlock(); return }
@@ -364,11 +356,7 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
         let texture = preEditTexture ?? emptyTexture
         SwiftSimReloadShader.fill(&uniforms, size: size, input: input, frame: frame, elapsed: timeline.elapsed,
             hasCapture: preEditTexture != nil, preEdit: true)
-        let signalWave = frame.waveStarted && !waveSignaled
-        if signalWave { waveSignaled = true }
         let firstFrame = !readyScheduled
-        readyScheduled = true
-        if frame.finished { done = true }
         let values = uniforms
         lock.unlock()
 
@@ -390,10 +378,10 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
             // The visual clock stays at zero until the first drawable is ready.
             if firstFrame && command.status == .completed { self?.lock.withLock { self?.ready = true } }
         }
+        lock.withLock { readyScheduled = true; done = frame.finished }
+        if frame.finished { drawable.addPresentedHandler { [finished] _ in finished() } }
         command.present(drawable)
         command.commit()
-        if signalWave { waveStarted(link.timestamp) }
-        if frame.finished { finished() }
     }
 }
 
@@ -402,7 +390,6 @@ final class SwiftSimReloadLayerView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     var unavailable: (() -> Void)?
     var finished: (() -> Void)?
-    var waveStarted: ((CFTimeInterval) -> Void)?
     private var renderer: SwiftSimReloadBackgroundRenderer!
     private var compilation: Task<Void, Never>?
     private var input: SwiftSimReloadRenderInput?
@@ -415,8 +402,7 @@ final class SwiftSimReloadLayerView: UIView {
         metal.pixelFormat = .bgra8Unorm; metal.isOpaque = false; metal.framebufferOnly = true
         metal.maximumDrawableCount = 3
         renderer = SwiftSimReloadBackgroundRenderer(layer: metal,
-            finished: { [weak self] in Task { @MainActor in self?.finished?() } },
-            waveStarted: { [weak self] time in Task { @MainActor in self?.waveStarted?(time) } })
+            finished: { [weak self] in Task { @MainActor in self?.finished?() } })
         compilation = Task { [weak self] in
             let resources = await SwiftSimReloadGPUCache.compilation.value
             guard !Task.isCancelled, let self else { return }
@@ -427,6 +413,7 @@ final class SwiftSimReloadLayerView: UIView {
             empty.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &clear, bytesPerRow: 4)
             metal.device = resources.device
             self.renderer.configure(resources: resources, queue: queue, empty: empty)
+            if let input = self.input { self.renderer.update(input, size: self.bounds.size) }
             self.renderer.start()
         }
     }
@@ -451,17 +438,14 @@ struct SwiftSimReloadProceduralFeedback: UIViewRepresentable {
     let input: SwiftSimReloadRenderInput
     var onUnavailable: () -> Void
     var onFinished: () -> Void
-    var onWaveStart: (CFTimeInterval) -> Void = { _ in }
     func makeUIView(context: Context) -> SwiftSimReloadLayerView {
         let view = SwiftSimReloadLayerView()
         view.unavailable = onUnavailable
         view.finished = onFinished
-        view.waveStarted = onWaveStart
         return view
     }
     func updateUIView(_ view: SwiftSimReloadLayerView, context: Context) {
         view.finished = onFinished
-        view.waveStarted = onWaveStart
         view.update(input)
     }
     static func dismantleUIView(_ view: SwiftSimReloadLayerView, coordinator: ()) { view.stop() }
@@ -471,12 +455,10 @@ struct SwiftSimReloadProceduralFeedback: NSViewRepresentable {
     let input: SwiftSimReloadRenderInput
     var onUnavailable: () -> Void
     var onFinished: () -> Void
-    var onWaveStart: (CFTimeInterval) -> Void = { _ in }
     func makeNSView(context: Context) -> SwiftSimReloadMetalView {
         let view = SwiftSimReloadMetalView()
         view.unavailable = onUnavailable
         view.finished = onFinished
-        view.waveStarted = { onWaveStart(CACurrentMediaTime()) }
         return view
     }
     func updateNSView(_ view: SwiftSimReloadMetalView, context: Context) {
@@ -576,7 +558,7 @@ enum SwiftSimReloadShader {
         if (edge < -150 && waveTime < 0) return float4(0);
         float4 result = float4(0);
         float3 teal = float3(.0, .48, .43);
-        // During the ripple the glow washes away behind the front, with the reveal.
+        // During the ripple the glow washes away behind the front.
         float aura = u.animation.x;
         if (waveTime >= 0) {
             float frontSpeed = length(float2(size.x * .5, size.y - 5)) / max(.2, u.animation.z - 1.0);
@@ -613,8 +595,7 @@ enum SwiftSimReloadShader {
             float speed = travel / max(.2, u.animation.z - 1.0);
             float age = waveTime - distanceFromOrigin / speed;
             if (age > 0 && age < 1.0 && u.ripple.w < .5) {
-                // No captured image (iOS): a luminous ring rides the front and
-                // the held pre-edit frame's mask performs the reveal under it.
+                // A luminous ring provides feedback when no image is available.
                 float ring = smoothstep(0.0, .025, age) * (1 - smoothstep(.025, .16, age));
                 float fade = 1 - smoothstep(.75, 1.0, waveTime / max(.2, u.animation.z - 1.0));
                 float a = ring * .6 * fade;
@@ -629,8 +610,7 @@ enum SwiftSimReloadShader {
                 float4 sample = snapshot.sample(linearSampler, sampleUV);
                 // Return sampled pixels to their original positions before
                 // fading them, so a displaced copy never ghosts over live text.
-                // A pre-edit image bends at the front and washes away quickly,
-                // uncovering the new screen just behind the crest.
+                // A pre-edit image bends at the front and settles quickly.
                 float waveAlpha = u.ripple.w > 1.5 ? 1 - smoothstep(.12, .42, age) : 1 - smoothstep(.85, 1.0, age);
                 float highlight = displacement / u.ripple.x;
                 float3 refracted = max(float3(0), sample.rgb + highlight * float3(.10, .15, .14));

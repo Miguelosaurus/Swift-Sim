@@ -58,30 +58,14 @@ private struct SwiftSimLiveModifier: ViewModifier {
 
     init() { SwiftSimLiveObserver.shared.registerRoot() }
 
-    private var frozenImage: CGImage? {
-        #if canImport(UIKit) && os(iOS)
-        feedback.frozenImage
-        #else
-        nil
-        #endif
-    }
-
-    private func revealFrozenFrame(at time: CFTimeInterval) {
-        #if canImport(UIKit) && os(iOS)
-        feedback.revealFrozenFrame(at: time)
-        #endif
-    }
-
     func body(content: Content) -> some View {
         AnyView(content)
             .id(SwiftSimRootIdentity(nativeRevision: observer.remountGeneration, manualRevision: manualRevision))
             .overlay {
                 ZStack {
                     #if canImport(UIKit) && os(iOS)
-                    if let frozen = feedback.frozenFrame {
-                        SwiftSimFrozenFrame(snapshot: frozen, revealAt: feedback.frozenRevealAt) {
-                            feedback.releaseFrozenFrame()
-                        }
+                    if let frozen = feedback.frozenImage {
+                        SwiftSimFrozenFrame(image: frozen)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                     }
@@ -89,7 +73,7 @@ private struct SwiftSimLiveModifier: ViewModifier {
                     if let state = feedback.presentation {
                         SwiftSimDeliveryFeedbackEffect(state: state, estimatedRemaining: feedback.estimatedRemaining,
                             onFinished: { feedback.dismissPresentation(requestID: state.requestID, sequence: state.sequence) },
-                            onWaveStart: { revealFrozenFrame(at: $0) }, frozenImage: frozenImage)
+                            frozenImage: feedback.frozenImage)
                             .id(state.requestID)
                     }
                 }
