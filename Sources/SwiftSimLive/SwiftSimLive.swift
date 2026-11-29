@@ -61,23 +61,15 @@ private struct SwiftSimLiveModifier: ViewModifier {
     func body(content: Content) -> some View {
         AnyView(content)
             .id(SwiftSimRootIdentity(nativeRevision: observer.remountGeneration, manualRevision: manualRevision))
+            #if !os(iOS)
             .overlay {
-                ZStack {
-                    #if canImport(UIKit) && os(iOS)
-                    if let frozen = feedback.frozenImage {
-                        SwiftSimFrozenFrame(image: frozen)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                    }
-                    #endif
-                    if let state = feedback.presentation {
-                        SwiftSimDeliveryFeedbackEffect(state: state, estimatedRemaining: feedback.estimatedRemaining,
-                            onFinished: { feedback.dismissPresentation(requestID: state.requestID, sequence: state.sequence) },
-                            frozenImage: feedback.frozenImage)
-                            .id(state.requestID)
-                    }
+                if let state = feedback.presentation {
+                    SwiftSimDeliveryFeedbackEffect(state: state,
+                        onFinished: { feedback.finishPresentation(requestID: state.requestID, sequence: state.sequence) })
+                        .id(state.requestID)
                 }
             }
+            #endif
             #if canImport(UIKit) && os(iOS)
             .background {
                 SwiftSimDeveloperMenuAttachment(feedback: feedback.reducer.current) {

@@ -34,98 +34,60 @@ func glassLensGrowsFromTheTop() {
     #expect(SwiftSimReloadLens(progress: 1).path(in: bounds).contains(CGPoint(x: 1, y: 873)))
 }
 
-@Test
-func perimeterWaitsForProofAndContactStartsTheWaveOnTheSameClockTick() throws {
-    var choreography = SwiftSimReloadChoreography()
-    let pending = choreography.frame(at: 600)
-    #expect(pending.reveal < 1 && !pending.waveStarted && pending.waveProgress == 0)
-    let confirmation = 2.0
-    choreography.confirm(at: confirmation)
-    let contact = try #require(choreography.contactAt)
-    let before = choreography.frame(at: contact - 0.00001)
-    #expect(before.reveal < 1 && !before.waveStarted && before.waveProgress == 0)
-    let touching = choreography.frame(at: contact)
-    #expect(touching.reveal == 1 && touching.waveStarted && touching.waveProgress == 0)
-    let after = choreography.frame(at: contact + 1.0 / 60)
-    #expect(after.reveal == 1 && after.waveProgress > 0)
+private func state(_ phase: SwiftSimDeliveryFeedbackState.Phase) -> SwiftSimDeliveryFeedbackState {
+    SwiftSimDeliveryFeedbackState(requestID: UUID().uuidString, patchDigest: String(repeating: "a", count: 64),
+        baselineRevision: 4, sequence: 1, phase: phase, revision: phase == .refreshed ? 5 : nil)
 }
 
 @Test
-func fastProofStillCompletesTheClockwiseSweepAndTheWaitingGapCannotBeBlurredClosed() throws {
-    var choreography = SwiftSimReloadChoreography()
-    choreography.confirm(at: 0.05)
-    let contactTime = try #require(choreography.contactAt)
-    #expect(abs(contactTime - SwiftSimReloadChoreography.minimumSweepDuration) < 0.000001)
-    #expect(choreography.frame(at: 0.05).auraOpacity == 0.25)
-    #expect(choreography.frame(at: 0.7).reveal < 0.75)
-    let before = choreography.frame(at: contactTime - 0.00001)
-    #expect(before.reveal < 1 && !before.waveStarted)
-    let contact = choreography.frame(at: contactTime)
-    #expect(contact.reveal == 1 && contact.waveStarted)
-    let bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
-    let waiting = SwiftSimReloadReveal(progress: 0.93, cornerRadius: 55).path(in: bounds)
-    #expect(!waiting.contains(CGPoint(x: 190, y: 2)))
-    #expect(waiting.contains(CGPoint(x: 210, y: 2)))
-    #expect(SwiftSimReloadReveal(progress: 1, cornerRadius: 55).path(in: bounds).contains(CGPoint(x: 190, y: 2)))
-}
-
-@Test
-func theSweepKeepsOneSteadySpeedAndStageEventsCannotChangeIt() {
-    let choreography = SwiftSimReloadChoreography(estimatedDuration: 4)
-    let speed = SwiftSimReloadChoreography.forecastReveal / (4 * SwiftSimReloadChoreography.lead)
-    #expect(abs(choreography.frame(at: 1).reveal - speed) < 0.000001)
-    #expect(abs(choreography.frame(at: 2).reveal - 2 * speed) < 0.000001)
-    #expect(abs(choreography.frame(at: 2.5).reveal - 2.5 * speed) < 0.000001)
-    var previous = 0.0
-    for tick in 1...18000 {
-        let frame = choreography.frame(at: Double(tick) / 30)
-        #expect(frame.reveal >= previous && frame.reveal <= SwiftSimReloadChoreography.waitingReveal && !frame.waveStarted)
-        previous = frame.reveal
+func clockStartsOnPhoneAdmissionAndThePendingLightKeepsMoving() {
+    var timeline = SwiftSimReloadVisualTimeline()
+    let preparing = state(.preparing)
+    let receiving = state(.receiving)
+    for tick in 0..<3_600 {
+        let sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: preparing)
+        #expect(sample.frame.auraOpacity == 0 && sample.frame.waveProgress == nil)
+        timeline = sample.timeline
     }
-}
-
-@Test
-func receiptOnScheduleFinishesAtTheSameSpeedAndAnEarlyOneNeverSlowsDown() throws {
-    for confirmation in [0.05, 1.0, 2.5, 4, 20] {
-        var choreography = SwiftSimReloadChoreography(estimatedDuration: 3)
-        let delta = 0.00001
-        let position = choreography.frame(at: confirmation).reveal
-        let incomingSpeed = (position - choreography.frame(at: confirmation - delta).reveal) / delta
-        choreography.confirm(at: confirmation)
-        let contact = try #require(choreography.contactAt)
-        #expect(contact - confirmation <= max(SwiftSimReloadChoreography.maximumFinishDuration + 0.000001,
-            SwiftSimReloadChoreography.minimumSweepDuration - confirmation + 0.000001))
-        #expect(abs(choreography.frame(at: confirmation).reveal - position) < 0.000001)
-        let outgoingSpeed = (choreography.frame(at: confirmation + delta).reveal - position) / delta
-        #expect(outgoingSpeed >= incomingSpeed - 0.0001, "the finish never brakes")
-        var previous = position
-        for tick in 1...100 {
-            let frame = choreography.frame(at: confirmation + (contact - confirmation) * Double(tick) / 100)
-            #expect(frame.reveal >= previous && frame.reveal <= 1)
-            previous = frame.reveal
+    var previous: CGFloat?
+    for tick in 3_600..<6_000 {
+        let sample = timeline.sampled(at: Double(tick) / 60, ready: true, state: receiving)
+        if let previous {
+            let change = (sample.frame.orbit - previous + 1).truncatingRemainder(dividingBy: 1)
+            #expect(abs(change - 1 / (60 * SwiftSimReloadVisualTimeline.orbitDuration)) < 0.000001)
         }
-        #expect(choreography.frame(at: contact).waveStarted)
+        #expect(sample.frame.waveProgress == nil && !sample.frame.finished)
+        previous = sample.frame.orbit
+        timeline = sample.timeline
     }
-    // Timely proof closes the remaining gap promptly without going backwards.
-    var onTime = SwiftSimReloadChoreography(estimatedDuration: 3)
-    onTime.confirm(at: 2.0)
-    let speed = (onTime.frame(at: 2.01).reveal - onTime.frame(at: 2.0).reveal) / 0.01
-    #expect(speed >= SwiftSimReloadChoreography.forecastReveal / (3 * SwiftSimReloadChoreography.lead))
 }
 
 @Test
-func overdueUpdateUsesTheWaitingRangeInsteadOfParkingNearCompletion() {
-    let choreography = SwiftSimReloadChoreography(estimatedDuration: 3)
-    let estimate = choreography.frame(at: 3)
-    let late = choreography.frame(at: 13)
-    #expect(estimate.reveal < 0.70)
-    #expect(late.reveal - estimate.reveal > 0.10)
-    #expect(late.reveal < 0.86 && !late.waveStarted)
+func rippleStartsAtZeroAfterReceiptAndNeverSkipsThroughAStall() {
+    let confirmed = state(.refreshed)
+    var timeline = SwiftSimReloadVisualTimeline()
+    for now in [100.0, 101, 102.8] {
+        let sample = timeline.sampled(at: now, ready: false, state: confirmed)
+        #expect(sample.frame.waveProgress == nil && sample.timeline.elapsed == 0)
+        timeline = sample.timeline
+    }
+    let first = timeline.sampled(at: 103, ready: true, state: confirmed)
+    #expect(first.frame.waveProgress == 0 && !first.frame.finished)
+    let stalled = first.timeline.sampled(at: 110, ready: true, state: confirmed)
+    #expect((stalled.frame.waveProgress ?? 1) < 0.04 && !stalled.frame.finished)
+    timeline = stalled.timeline
+    var completed = false
+    for tick in 1...180 {
+        let sample = timeline.sampled(at: 110 + Double(tick) / 60, ready: true, state: confirmed)
+        if sample.frame.finished { completed = true; break }
+        timeline = sample.timeline
+    }
+    #expect(completed)
 }
 
 @Test @MainActor
 func lateReceiptCanReplaceAnUnconfirmedPresentationWithoutReplayingThePatch() {
-    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), captureFrame: { nil })
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: { nil })
     let id = UUID().uuidString
     observer.receive(event(id, 1, "receiving"))
     observer.receive(event(id, 2, "applying"))
@@ -139,111 +101,6 @@ func lateReceiptCanReplaceAnUnconfirmedPresentationWithoutReplayingThePatch() {
     receipt["refresh_acknowledged"] = true; receipt["revision"] = 5
     observer.receive(receipt)
     #expect(observer.presentation?.phase == .refreshed)
-}
-
-@Test
-func learnedFastForecastsAndStageRetargetsKeepTheSweepReadable() throws {
-    for estimate in [0.001, 0.05, 0.5, 1.4, 4] {
-        for confirmation in [0.02, 0.05, 0.5, 1.3, 2.0] {
-            var choreography = SwiftSimReloadChoreography(startedAt: 100, estimatedDuration: estimate)
-            #expect(choreography.frame(at: 100).reveal == 0)
-            #expect(choreography.frame(at: 100.01).reveal < 0.02)
-            choreography.confirm(at: 100 + confirmation)
-            let contact = try #require(choreography.contactAt)
-            #expect(contact >= 100 + SwiftSimReloadChoreography.minimumSweepDuration - 0.000001)
-            let confirmedAt = 100 + confirmation
-            var previous = choreography.frame(at: confirmedAt).reveal
-            for tick in 1...300 {
-                let now = confirmedAt + (contact - confirmedAt) * Double(tick) / 300
-                let frame = choreography.frame(at: now)
-                #expect(frame.reveal >= previous && frame.reveal <= 1)
-                if now < contact { #expect(!frame.waveStarted) }
-                previous = frame.reveal
-            }
-            #expect(choreography.frame(at: contact).waveStarted)
-            #expect(choreography.frame(at: contact).waveProgress == 0)
-            #expect(choreography.frame(at: contact + SwiftSimReloadChoreography.waveDuration).finished)
-        }
-    }
-}
-
-@Test
-func stageForecastLearnsSuccessfulTimingsAndIgnoresFailuresOrRepeatedStages() {
-    var timing = SwiftSimReloadTiming()
-    #expect(timing.remaining(for: .receiving) == 4)
-    timing.consume(.receiving, at: 0)
-    timing.consume(.applying, at: 0.5)
-    let repeated = timing.consume(.applying, at: 1)
-    #expect(!repeated)
-    timing.consume(.waitingForRefresh, at: 2.5)
-    timing.consume(.refreshed, at: 3)
-    #expect(abs(timing.remaining(for: .receiving) - 3.7) < 0.000001)
-    let learned = timing.remaining(for: .applying)
-    timing.consume(.receiving, at: 4)
-    timing.consume(.applying, at: 4.5)
-    timing.consume(.failed, at: 40)
-    #expect(timing.remaining(for: .applying) == learned)
-    timing.consume(.receiving, at: 41)
-    timing.consume(.refreshed, at: 50) // Missing stages must not be charged to receiving.
-    #expect(abs(timing.remaining(for: .receiving) - 3.7) < 0.000001)
-}
-
-@Test
-func coldPreparationDoesNotConsumeTheVisibleSweepAndStallsCannotSkipIt() {
-    let state = SwiftSimDeliveryFeedbackState(requestID: UUID().uuidString,
-        patchDigest: String(repeating: "a", count: 64), baselineRevision: 0,
-        sequence: 4, phase: .refreshed, revision: 1)
-    var timeline = SwiftSimReloadVisualTimeline()
-    for now in [100.0, 101, 102.8] {
-        let sample = timeline.sampled(at: now, ready: false, state: state, estimatedRemaining: 0)
-        #expect(sample.frame.reveal == 0 && !sample.frame.waveStarted)
-        #expect(sample.timeline.elapsed == 0)
-        timeline = sample.timeline
-    }
-    var sample = timeline.sampled(at: 103, ready: true, state: state, estimatedRemaining: 0)
-    #expect(sample.frame.reveal == 0 && sample.timeline.elapsed == 0)
-    timeline = sample.timeline
-    var wallTime = 103.0
-    for _ in 0..<15 {
-        wallTime += 1.0 / 30
-        sample = timeline.sampled(at: wallTime, ready: true, state: state, estimatedRemaining: 0)
-        timeline = sample.timeline
-    }
-    let beforeStall = sample.frame.reveal
-    let elapsed = timeline.elapsed
-    wallTime += 2
-    sample = timeline.sampled(at: wallTime, ready: true, state: state, estimatedRemaining: 0)
-    #expect(sample.timeline.elapsed - elapsed <= 1.0 / 15 + 0.000001)
-    #expect(sample.frame.reveal - beforeStall < 0.1)
-    #expect(!sample.frame.waveStarted)
-    timeline = sample.timeline
-    var previous = sample.frame
-    for _ in 0..<120 {
-        wallTime += 1.0 / 60
-        sample = timeline.sampled(at: wallTime, ready: true, state: state, estimatedRemaining: 0)
-        #expect(sample.frame.reveal >= previous.reveal)
-        if sample.frame.waveStarted && !previous.waveStarted {
-            #expect(sample.frame.reveal == 1 && previous.reveal < 1)
-            #expect(sample.frame.waveProgress < 1.0 / 60)
-            #expect(sample.timeline.elapsed >= SwiftSimReloadChoreography.minimumSweepDuration)
-        }
-        timeline = sample.timeline
-        previous = sample.frame
-    }
-    #expect(sample.frame.waveStarted)
-}
-
-@Test
-func displayClockNeverClosesAnUnconfirmedUpdate() {
-    let state = SwiftSimDeliveryFeedbackState(requestID: UUID().uuidString,
-        patchDigest: String(repeating: "a", count: 64), baselineRevision: 0,
-        sequence: 3, phase: .waitingForRefresh, revision: nil)
-    var timeline = SwiftSimReloadVisualTimeline()
-    for tick in 0..<6000 {
-        let sample = timeline.sampled(at: Double(tick) / 30, ready: true, state: state, estimatedRemaining: 1)
-        #expect(sample.frame.reveal < 1 && !sample.frame.waveStarted)
-        timeline = sample.timeline
-    }
 }
 
 @Test
@@ -271,6 +128,27 @@ func feedbackRequiresAReceivedRequestAndItsActualCompleteReceipt() {
 }
 
 @Test
+func completeObjectiveCOnlyReceiptsStartTheRippleWithoutSwiftReplacements() {
+    var reducer = SwiftSimDeliveryFeedbackReducer()
+    func consume(_ info: [AnyHashable: Any]) -> Bool { reducer.consume(info) }
+    let id = UUID().uuidString
+    #expect(consume(event(id, 1, "receiving")))
+    #expect(consume(event(id, 2, "applying")))
+    #expect(!consume(event(UUID().uuidString, 3, "preparing")))
+    var receipt = event(id, 4, "refreshed")
+    receipt["applied"] = true
+    receipt["dynamic_replacements"] = 0
+    receipt["replacement_proof_version"] = 3
+    receipt["represented_replacements"] = 1
+    receipt["refresh_acknowledged"] = true
+    receipt["revision"] = 5
+    #expect(!consume(receipt))
+    receipt["complete_replacement_coverage"] = true
+    #expect(consume(receipt))
+    #expect(reducer.current?.phase == .refreshed)
+}
+
+@Test
 func staleAndForeignFeedbackCannotChangeCurrentPresentation() {
     var reducer = SwiftSimDeliveryFeedbackReducer()
     func consume(_ info: [AnyHashable: Any]) -> Bool { reducer.consume(info) }
@@ -290,15 +168,11 @@ func staleAndForeignFeedbackCannotChangeCurrentPresentation() {
 @MainActor
 @Test
 func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
-    var now = 100.0
-    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), clock: { now })
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: { nil })
     let id = UUID().uuidString
     observer.receive(event(id, 1, "receiving"))
-    now = 100.5
     observer.receive(event(id, 2, "applying"))
-    now = 103
     observer.receive(event(id, 3, "waiting-for-refresh"))
-    now = 104
     var receipt = event(id, 4, "refreshed")
     observer.receive(receipt)
     let waiting = try #require(observer.presentation)
@@ -306,8 +180,8 @@ func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
     var timeline = SwiftSimReloadVisualTimeline()
     for tick in 0..<120 {
         let sample = timeline.sampled(at: Double(tick) / 60, ready: true,
-            state: waiting, estimatedRemaining: observer.estimatedRemaining)
-        #expect(!sample.frame.waveStarted)
+            state: waiting)
+        #expect(sample.frame.waveProgress == nil)
         timeline = sample.timeline
     }
     receipt["applied"] = true
@@ -320,8 +194,8 @@ func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
     var startedWave = false
     for tick in 120..<240 {
         let sample = timeline.sampled(at: Double(tick) / 60, ready: true,
-            state: confirmed, estimatedRemaining: observer.estimatedRemaining)
-        startedWave = startedWave || sample.frame.waveStarted
+            state: confirmed)
+        startedWave = startedWave || sample.frame.waveProgress != nil
         timeline = sample.timeline
     }
     #expect(startedWave)
@@ -332,16 +206,13 @@ func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
 @Test
 func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws {
     let center = NotificationCenter()
-    let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
-        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    let before = try #require(context.makeImage())
     var contentHasChanged = false
-    var captureCount = 0
-    let observer = SwiftSimDeliveryFeedbackObserver(center: center, captureFrame: {
+    var holdingOldScreen = false
+    var releases = 0
+    let observer = SwiftSimDeliveryFeedbackObserver(center: center, holdFrame: {
         #expect(!contentHasChanged)
-        captureCount += 1
-        return before
+        holdingOldScreen = true
+        return { holdingOldScreen = false; releases += 1 }
     })
     func post(_ info: [AnyHashable: Any]) {
         center.post(name: Notification.Name("SWIFT_SIM_LIVE_DELIVERY_FEEDBACK"), object: nil, userInfo: info)
@@ -351,8 +222,7 @@ func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws
     post(event(id, 1, "receiving"))
     post(event(id, 2, "applying"))
     contentHasChanged = true
-    #expect(captureCount == 1)
-    #expect(observer.frozenImage === before)
+    #expect(observer.hasHeldFrame && holdingOldScreen)
     post(event(id, 3, "waiting-for-refresh"))
     var receipt = event(id, 4, "refreshed")
     receipt["applied"] = true
@@ -367,18 +237,52 @@ func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws
     var sawWave = false
     for tick in 0..<360 {
         let sample = timeline.sampled(at: Double(tick) / 60, ready: true,
-            state: state, estimatedRemaining: observer.estimatedRemaining)
+            state: state)
         timeline = sample.timeline
-        sawWave = sawWave || sample.frame.waveStarted
-        #expect(observer.frozenImage === before)
+        sawWave = sawWave || sample.frame.waveProgress != nil
+        #expect(observer.hasHeldFrame && holdingOldScreen)
         if sample.frame.finished {
-            observer.dismissPresentation(requestID: id, sequence: state.sequence)
+            observer.finishPresentation(requestID: UUID().uuidString, sequence: state.sequence)
+            observer.finishPresentation(requestID: id, sequence: state.sequence - 1)
+            #expect(holdingOldScreen, "An old renderer callback cannot uncover the app")
+            observer.finishPresentation(requestID: id, sequence: state.sequence)
             break
         }
     }
     #expect(sawWave)
-    #expect(observer.frozenImage == nil)
+    #expect(!observer.hasHeldFrame && !holdingOldScreen && releases == 1)
     #expect(observer.presentation == nil)
+}
+
+@MainActor
+@Test
+func aSecondAdmittedEditDoesNotUncoverTheFirstEditMidRipple() {
+    let first = UUID().uuidString
+    let second = UUID().uuidString
+    var captures = 0
+    var releases = 0
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: {
+        captures += 1
+        return { releases += 1 }
+    })
+    func receipt(_ request: String, _ sequence: Int) -> [AnyHashable: Any] {
+        var info = event(request, sequence, "refreshed")
+        info["applied"] = true
+        info["dynamic_replacements"] = 1
+        info["refresh_acknowledged"] = true
+        info["revision"] = 5
+        return info
+    }
+    observer.receive(event(first, 1, "receiving"))
+    observer.receive(event(first, 2, "applying"))
+    observer.receive(receipt(first, 3))
+    observer.receive(event(second, 4, "receiving"))
+    observer.receive(event(second, 5, "applying"))
+    observer.finishPresentation(requestID: first, sequence: 3)
+    #expect(observer.hasHeldFrame && captures == 1 && releases == 0)
+    observer.receive(receipt(second, 6))
+    observer.finishPresentation(requestID: second, sequence: 6)
+    #expect(!observer.hasHeldFrame && releases == 1)
 }
 
 @MainActor
@@ -401,20 +305,18 @@ func feedbackAndPresentationDismissalDoNotAdvanceTheHostRevisionOrFabricateSucce
 }
 #endif
 
+#if DEBUG
+@MainActor
 @Test
-func preparingStartsTheGlowWithTheMacEstimateAndAdmissionContinuesIt() {
-    var reducer = SwiftSimDeliveryFeedbackReducer()
-    func consume(_ info: [AnyHashable: Any]) -> Bool { reducer.consume(info) }
+func legacyPreparationDoesNotPresentUntilThePhoneAdmitsThePatch() {
+    let observer = SwiftSimDeliveryFeedbackObserver(center: NotificationCenter(), holdFrame: { nil })
     let id = UUID().uuidString
     var preparing = event(id, 1, "preparing", digest: String(repeating: "0", count: 64))
     preparing["estimate_ms"] = 2_400
-    #expect(consume(preparing))
-    #expect(reducer.current?.phase == .preparing)
-    #expect(reducer.current?.estimate == 2.4)
-    #expect(!consume(event(id, 2, "preparing", digest: String(repeating: "0", count: 64))))
-    #expect(consume(event(id, 3, "receiving")))
-    #expect(reducer.current?.patchDigest == String(repeating: "a", count: 64))
-    #expect(reducer.current?.estimate == 2.4)
-    #expect(!consume(event(id, 4, "receiving")), "Only an early glow can be continued by admission")
-    #expect(consume(event(id, 5, "applying")))
+    observer.receive(preparing)
+    #expect(observer.presentation == nil && !observer.hasHeldFrame)
+    observer.receive(event(id, 2, "receiving"))
+    #expect(observer.presentation?.phase == .receiving)
+    #expect(observer.presentation?.patchDigest == String(repeating: "a", count: 64))
 }
+#endif

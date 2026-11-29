@@ -120,4 +120,14 @@ test("nested stored layout stays fenced across callable contexts and nominal hea
   }
 });
 
+test("large Swift files still distinguish adjacent body changes from stored declarations", () => {
+  const members = Array.from({ length: 800 }, (_, index) => `  func valeur${index}() -> Int { ${index} }`);
+  const before = ["struct Probe {", ...members, "  let stored = 1", "}"].join("\n");
+  const after = before.replace("{ 799 }", "{ 800 }");
+  assert.equal(classifySwiftSource(before, after).reasonCode, "IMPLEMENTATION_ONLY");
+  assert.equal(classifySwiftSource(before, after.replace("stored = 1", "stored = 2")).reasonCode, "STORED_PROPERTY_CHANGED");
+  const output = testCompiler.generate({ module: "ProbeModule", files: [{ path: "Probe.swift", before, after }] });
+  assert.deepEqual(output.members.map(({ member, line }) => [member, line]), [["valeur799()", 801]]);
+});
+
 const classifySwiftSource = (before, after, paths = {}) => original_classifySwiftSource(before, after, paths, { compiler: testCompiler });

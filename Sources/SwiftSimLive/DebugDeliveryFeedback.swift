@@ -48,8 +48,6 @@ struct SwiftSimDeliveryFeedbackState: Equatable {
     let sequence: Int
     var phase: Phase
     let revision: Int?
-    /// The Mac's estimate for this edit, sent when it starts compiling.
-    var estimate: Double? = nil
 }
 
 struct SwiftSimDeliveryFeedbackReducer {
@@ -65,12 +63,13 @@ struct SwiftSimDeliveryFeedbackReducer {
               let baseline = info["baseline_revision"] as? Int, baseline >= 0,
               let sequence = info["sequence"] as? Int, sequence > highestSequence,
               let rawPhase = info["phase"] as? String,
-              let phase = SwiftSimDeliveryFeedbackState.Phase(rawValue: rawPhase) else { return false }
-        if phase == .preparing {
-            if current?.requestID == requestID { return false }
-        } else if phase == .receiving {
-            // Admission continues an early "preparing" glow for the same edit.
-            if current?.requestID == requestID && current?.phase != .preparing { return false }
+              let phase = SwiftSimDeliveryFeedbackState.Phase(rawValue: rawPhase),
+              phase != .preparing else { return false }
+        if phase == .receiving {
+            if let current, current.requestID == requestID {
+                guard current.phase == .failed, current.patchDigest == digest,
+                      current.baselineRevision == baseline else { return false }
+            }
         } else {
             guard let current, current.requestID == requestID,
                   current.patchDigest == digest, current.baselineRevision == baseline,
@@ -78,16 +77,19 @@ struct SwiftSimDeliveryFeedbackReducer {
         }
         let revision = info["revision"] as? Int
         if phase == .refreshed {
+            let hasReplacement = info["replacement_proof_version"] != nil
+                ? info["replacement_proof_version"] as? Int == 3
+                    && info["complete_replacement_coverage"] as? Bool == true
+                    && (info["represented_replacements"] as? Int ?? 0) > 0
+                : (info["dynamic_replacements"] as? Int ?? 0) > 0
             guard info["applied"] as? Bool == true,
-                  let replacements = info["dynamic_replacements"] as? Int, replacements > 0,
+                  hasReplacement,
                   info["refresh_acknowledged"] as? Bool == true,
                   let revision, revision > baseline else { return false }
         }
         highestSequence = sequence
-        let estimateMs = info["estimate_ms"] as? Int
         current = SwiftSimDeliveryFeedbackState(requestID: requestID, patchDigest: digest,
-            baselineRevision: baseline, sequence: sequence, phase: phase, revision: revision,
-            estimate: phase == .preparing ? estimateMs.map { Double(min(max($0, 0), 600_000)) / 1_000 } : current?.estimate)
+            baselineRevision: baseline, sequence: sequence, phase: phase, revision: revision)
         return true
     }
 }
@@ -99,25 +101,23 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     private(set) var reducer = SwiftSimDeliveryFeedbackReducer()
     private var subscription: AnyCancellable?
     private var dismissal: Task<Void, Never>?
-    private let clock: () -> TimeInterval
-    private let captureFrame: @MainActor () -> CGImage?
-    private var timing = SwiftSimReloadTiming()
-    @Published private(set) var frozenImage: CGImage?
-    private var frozenRequestID: String?
+    private let holdFrame: @MainActor () -> (() -> Void)?
+    private var releaseFrame: (() -> Void)?
+    #if os(iOS)
+    private let overlay: SwiftSimDeliveryFeedbackWindow?
+    #endif
 
-    var estimatedRemaining: Double {
-        let phase = presentation?.phase ?? .receiving
-        if phase == .preparing, let estimate = presentation?.estimate { return estimate }
-        return timing.remaining(for: phase)
-    }
+    var hasHeldFrame: Bool { releaseFrame != nil }
 
-    init(center: NotificationCenter = .default,
-         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         captureFrame: (@MainActor () -> CGImage?)? = nil) {
-        self.clock = clock
-        self.captureFrame = captureFrame ?? { Self.captureWindow() }
-        // The engine posts on the main thread before loading the patch.
-        // A receive(on:) hop here could snapshot after the edit was visible.
+    init(center: NotificationCenter = .default, holdFrame: (@MainActor () -> (() -> Void)?)? = nil) {
+        #if os(iOS)
+        let overlay = holdFrame == nil ? SwiftSimDeliveryFeedbackWindow() : nil
+        self.overlay = overlay
+        self.holdFrame = holdFrame ?? { overlay?.holdFrame() }
+        #else
+        self.holdFrame = holdFrame ?? { nil }
+        #endif
+        // Observe on the main thread, inline with the engine's pre-load event.
         subscription = center.publisher(for: Notification.Name("SWIFT_SIM_LIVE_DELIVERY_FEEDBACK"))
             .sink { [weak self] notification in
                 guard Thread.isMainThread else { return }
@@ -125,58 +125,42 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
             }
     }
 
-    private static func captureWindow() -> CGImage? {
-        #if canImport(UIKit) && os(iOS)
-        guard !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isReduceTransparencyEnabled,
-              SwiftSimReloadWindowShape.motionSupported,
-              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .filter({ $0.activationState == .foregroundActive })
-                .flatMap(\.windows).first(where: \.isKeyWindow) else { return nil }
-        // One pre-edit picture: the held frame and what the ripple bends.
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = SwiftSimReloadRipple.snapshotScale(size: window.bounds.size, nativeScale: window.screen.scale)
-        format.preferredRange = .standard
-        var drawn = false
-        let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
-            drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-        }
-        return drawn ? image.cgImage : nil
-        #else
-        return nil
-        #endif
-    }
-
     private func releaseFrozenFrame() {
-        frozenImage = nil; frozenRequestID = nil
+        releaseFrame?()
+        releaseFrame = nil
     }
 
     func receive(_ info: [AnyHashable: Any]) {
         guard reducer.consume(info), let current = reducer.current else { return }
         dismissal?.cancel()
-        if let frozenRequestID, frozenRequestID != current.requestID || current.phase == .failed { releaseFrozenFrame() }
-        if current.phase == .applying, frozenImage == nil, let frame = captureFrame() {
-            frozenRequestID = current.requestID
-            frozenImage = frame
+        // A second edit may arrive before the previous ripple finishes. Keep
+        // the existing cover through the newer ripple so neither edit flashes.
+        if current.phase == .failed { releaseFrozenFrame() }
+        if current.phase == .applying, releaseFrame == nil, let release = holdFrame() {
+            releaseFrame = release
         }
-        let now = clock()
-        timing.consume(current.phase, at: now)
         presentation = current
+        #if os(iOS)
+        overlay?.show(self)
+        #endif
         #if canImport(UIKit)
         if current.phase.rank == 3, UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .announcement,
                 argument: current.phase == .refreshed ? "Updated by Swift Sim" : "Swift Sim update not confirmed")
         }
         #endif
-        let timeout = current.phase == .preparing ? min(160, max(60, 3 * (current.estimate ?? 3))) : 10
         dismissal = Task { [weak self] in
             if current.phase != .failed {
-                try? await Task.sleep(for: .seconds(timeout))
+                try? await Task.sleep(for: .seconds(10))
                 guard !Task.isCancelled else { return }
                 if current.phase.rank < 3 {
                     self?.markPresentationUnconfirmed(requestID: current.requestID, sequence: current.sequence)
+                } else {
+                    // A missing presentation callback must not hold a screen indefinitely.
+                    self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
                 }
             }
-            if current.phase != .refreshed { try? await Task.sleep(for: .seconds(5)) }
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             self?.dismissPresentation(requestID: current.requestID, sequence: current.sequence)
         }
@@ -196,158 +180,51 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
         #endif
     }
 
+    func finishPresentation(requestID: String, sequence: Int) {
+        guard presentation?.phase == .refreshed else { return }
+        dismissPresentation(requestID: requestID, sequence: sequence)
+    }
+
     func dismissPresentation(requestID: String, sequence: Int) {
         guard presentation?.requestID == requestID, presentation?.sequence == sequence else { return }
         dismissal?.cancel()
         releaseFrozenFrame()
-        withAnimation(.easeOut(duration: 0.2)) { presentation = nil }
+        presentation = nil
+        #if os(iOS)
+        overlay?.hide()
+        #endif
     }
 }
 
-/// Three in-memory moving averages, updated only from admitted successful runs.
-/// No timers, polling, disk writes, or byte-level progress tracking.
-struct SwiftSimReloadTiming {
-    private var estimates = [0.5, 2.5, 1.0]
-    private var samples: [Double?] = [nil, nil, nil]
-    private var phase: SwiftSimDeliveryFeedbackState.Phase?
-    private var phaseStartedAt: TimeInterval = 0
-
-    func remaining(for phase: SwiftSimDeliveryFeedbackState.Phase) -> Double {
-        estimates.dropFirst(min(phase.rank, 3)).reduce(0, +)
-    }
-
-    @discardableResult
-    mutating func consume(_ next: SwiftSimDeliveryFeedbackState.Phase, at now: TimeInterval) -> Bool {
-        guard next != phase || next.rank == 0 else { return false }
-        if next.rank == 0 {
-            samples = [nil, nil, nil]
-        } else if let phase, phase.rank < 3, next.rank == phase.rank + 1 {
-            let duration = now - phaseStartedAt
-            if duration.isFinite && duration >= 0.01 && duration <= 120 {
-                samples[phase.rank] = duration
-            }
-        }
-        if next == .refreshed {
-            for index in estimates.indices {
-                if let sample = samples[index] {
-                    // One anomalous run cannot dominate the next estimate.
-                    let bounded = min(estimates[index] * 4, max(estimates[index] / 4, sample))
-                    estimates[index] += 0.3 * (bounded - estimates[index])
-                }
-            }
-        }
-        phase = next
-        phaseStartedAt = now
-        return true
-    }
-}
-
-/// The perimeter is the edit's progress bar: one constant speed, set once from
-/// the Mac's estimate. It eases only if the edit runs late, and closes faster
-/// only if the edit finishes well ahead of it. Only an admitted native receipt
-/// can schedule contact at 100%.
-struct SwiftSimReloadChoreography {
-    static let forecastReveal = 0.62
-    static let waitingReveal = 0.86
-    static let minimumSweepDuration = 1.0
-    static let maximumFinishDuration = 0.6
+/// Render time drives an indeterminate light while the phone works. Only the
+/// bound native receipt starts the ripple. A late frame cannot skip the wave.
+struct SwiftSimReloadVisualTimeline {
     static let waveDuration = 2.1
-    private let startedAt: TimeInterval
-    private let velocity: Double
-    private var completion: (at: Double, reveal: Double, duration: Double)?
-
-    /// Aim ahead of the expected edit; the soft approach absorbs a full-length one.
-    static let lead = 0.85
-
-    init(startedAt: TimeInterval = 0, estimatedDuration: Double = 4) {
-        self.startedAt = startedAt
-        let duration = estimatedDuration.isFinite ? max(Self.minimumSweepDuration, estimatedDuration * Self.lead) : 4
-        velocity = Self.forecastReveal / duration
-    }
-
-    mutating func confirm(at now: TimeInterval) {
-        guard completion == nil, now >= startedAt else { return }
-        let elapsed = now - startedAt
-        let reveal = pending(elapsed: elapsed)
-        let steady = (1 - reveal) / velocity
-        // Native application stays immediate; only presentation has a floor.
-        let duration = max(min(steady, Self.maximumFinishDuration), Self.minimumSweepDuration - elapsed, 0.05)
-        completion = (elapsed, reveal, duration)
-    }
-
-    var contactAt: TimeInterval? {
-        completion.map { startedAt + $0.at + $0.duration }
-    }
+    static let orbitDuration = 1.8
 
     struct Frame {
-        let reveal: CGFloat
-        let waveProgress: CGFloat
-        let waveStarted: Bool
-        let finished: Bool
+        let orbit: CGFloat
+        let waveProgress: CGFloat?
         let auraOpacity: Double
+
+        var finished: Bool { waveProgress == 1 }
     }
 
-    func frame(at now: TimeInterval) -> Frame {
-        let elapsed = max(0, now - startedAt)
-        guard let completion, elapsed >= completion.at else {
-            return Frame(reveal: pending(elapsed: elapsed), waveProgress: 0, waveStarted: false,
-                finished: false, auraOpacity: min(1, elapsed / 0.2))
-        }
-        // Compare boundaries in the same absolute clock as contactAt. Moving
-        // through elapsed time can round the exact contact tick to either side.
-        let contact = startedAt + completion.at + completion.duration
-        if now < contact {
-            let fraction = (elapsed - completion.at) / completion.duration
-            return Frame(reveal: min(1.0.nextDown, completion.reveal + (1 - completion.reveal) * fraction), waveProgress: 0,
-                waveStarted: false, finished: false, auraOpacity: min(1, elapsed / 0.2))
-        }
-        let progress = now >= contact + Self.waveDuration ? 1 : max(0, (now - contact) / Self.waveDuration)
-        return Frame(reveal: 1, waveProgress: progress, waveStarted: true,
-            finished: progress >= 1, auraOpacity: max(0, 1 - progress * 2))
-    }
-
-    /// Leave enough of the track for the uncertain part of the operation.
-    /// The late curve keeps moving without advertising a nearly complete edit.
-    private func pending(elapsed: Double) -> Double {
-        let linear = velocity * elapsed
-        if linear <= Self.forecastReveal { return linear }
-        let tail = Self.waitingReveal - Self.forecastReveal
-        let overrun = linear - Self.forecastReveal
-        return Self.forecastReveal + tail * overrun / (tail + overrun)
-    }
-}
-
-/// Presentation advances only on render-tick samples, never during cold
-/// preparation. A stalled main thread cannot consume half the outline at once.
-struct SwiftSimReloadVisualTimeline {
-    private var choreography: SwiftSimReloadChoreography?
     private var lastWallTime: TimeInterval?
-    private var sequence: Int?
-    private var phase: SwiftSimDeliveryFeedbackState.Phase?
+    private var waveStartedAt: TimeInterval?
     private(set) var elapsed = 0.0
 
-    func sampled(at now: TimeInterval, ready: Bool, state: SwiftSimDeliveryFeedbackState,
-                 estimatedRemaining: Double) -> (timeline: Self, frame: SwiftSimReloadChoreography.Frame) {
+    func sampled(at now: TimeInterval, ready: Bool, state: SwiftSimDeliveryFeedbackState) -> (timeline: Self, frame: Frame) {
         var next = self
-        let delta = max(0, now - (lastWallTime ?? now))
         next.lastWallTime = now
-        if ready {
-            if next.choreography == nil {
-                next.choreography = SwiftSimReloadChoreography(estimatedDuration: estimatedRemaining)
-            } else {
-                next.elapsed += min(delta, 1.0 / 15)
-            }
-            if next.sequence != state.sequence {
-                // Stage events never change the speed; only proof confirms.
-                if state.phase == .refreshed { next.choreography?.confirm(at: next.elapsed) }
-                next.sequence = state.sequence
-                next.phase = state.phase
-            }
+        if ready, state.phase != .preparing {
+            next.elapsed += min(max(0, now - (lastWallTime ?? now)), 1.0 / 15)
+            if state.phase == .refreshed && next.waveStartedAt == nil { next.waveStartedAt = next.elapsed }
         }
-        let frame = next.choreography?.frame(at: next.elapsed)
-            ?? SwiftSimReloadChoreography.Frame(reveal: 0, waveProgress: 0, waveStarted: false,
-                finished: false, auraOpacity: 0)
-        return (next, frame)
+        let wave = next.waveStartedAt.map { min(1, (next.elapsed - $0) / Self.waveDuration) }
+        let orbit = next.elapsed.truncatingRemainder(dividingBy: Self.orbitDuration) / Self.orbitDuration
+        return (next, Frame(orbit: orbit, waveProgress: wave.map { CGFloat($0) },
+            auraOpacity: min(1, next.elapsed / 0.2) * max(0, 1 - (wave ?? 0) * 2)))
     }
 }
 
@@ -380,30 +257,10 @@ struct SwiftSimReloadPerimeter: Shape {
 
 /// Clips the glow at its actual perimeter position. Rounded stroke end caps
 /// and blur would otherwise bridge the waiting gap before it really closes.
-struct SwiftSimReloadReveal: Shape {
-    var progress: CGFloat
-    let cornerRadius: CGFloat
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        guard progress > 0 else { return Path() }
-        guard progress < 1 else { return Path(rect) }
-        var path = SwiftSimReloadPerimeter(cornerRadius: cornerRadius)
-            .path(in: rect).trimmedPath(from: 0, to: progress)
-        path.addLine(to: CGPoint(x: rect.midX, y: rect.midY))
-        path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
-        path.closeSubpath()
-        return path
-    }
-}
-
 /// Flowing edge light, rather than a progress-track stroke. Drawing is scoped
 /// to this temporary overlay and never samples or copies the host view.
 struct SwiftSimReloadAura: View {
-    var reveal: CGFloat
+    let orbit: CGFloat
     let cornerRadius: CGFloat
     let failed: Bool
     let reduceMotion: Bool
@@ -424,7 +281,7 @@ struct SwiftSimReloadAura: View {
                 let shading = GraphicsContext.Shading.conicGradient(
                     Gradient(colors: palette + [palette[0]]),
                     center: CGPoint(x: size.width / 2, y: size.height / 2),
-                    angle: .radians(time * 0.46))
+                    angle: .radians(orbit * 2 * .pi))
                 if reduceTransparency {
                     context.stroke(path, with: shading, style: StrokeStyle(lineWidth: 7))
                 } else {
@@ -458,9 +315,6 @@ struct SwiftSimReloadAura: View {
                     context.stroke(path, with: shading, style: StrokeStyle(lineWidth: 2))
                 }
             }
-        }
-        .mask {
-            SwiftSimReloadReveal(progress: reveal, cornerRadius: cornerRadius).fill(.white)
         }
     }
 
@@ -530,9 +384,9 @@ struct SwiftSimReloadLiquidWave: View {
 
 struct SwiftSimDeliveryFeedbackEffect: View {
     let state: SwiftSimDeliveryFeedbackState
-    let estimatedRemaining: Double
     var onFinished: () -> Void = {}
-    var frozenImage: CGImage? = nil
+    var canRipple = true
+    var activeOverride: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
@@ -548,14 +402,17 @@ struct SwiftSimDeliveryFeedbackEffect: View {
     private var cornerRadius: CGFloat { 22 }
     #endif
 
+    private var active: Bool { activeOverride ?? (scenePhase == .active) }
+
     var body: some View {
         GeometryReader { safeGeometry in
             #if canImport(MetalKit)
-            if !reduceMotion && !reduceTransparency && state.phase != .failed && proceduralAvailable && SwiftSimReloadGPU.isAvailable {
+            if (canRipple || state.phase.rank < 3) && !reduceMotion && !reduceTransparency
+                && state.phase != .failed && proceduralAvailable && SwiftSimReloadGPU.isAvailable {
                 GeometryReader { _ in
                     SwiftSimReloadProceduralFeedback(input: SwiftSimReloadRenderInput(
-                        state: state, estimatedRemaining: estimatedRemaining, cornerRadius: cornerRadius,
-                        lightAppearance: colorScheme == .light, active: scenePhase == .active, frozenImage: frozenImage),
+                        state: state, cornerRadius: cornerRadius,
+                        lightAppearance: colorScheme == .light, active: active),
                         onUnavailable: { proceduralAvailable = false }, onFinished: onFinished)
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
@@ -573,10 +430,10 @@ struct SwiftSimDeliveryFeedbackEffect: View {
         #endif
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .opacity(scenePhase == .active ? 1 : 0)
+        .opacity(active ? 1 : 0)
         .task(id: state.sequence) {
-            if reduceMotion && state.phase == .refreshed {
-                try? await Task.sleep(for: .seconds(SwiftSimReloadChoreography.waveDuration))
+            if (reduceMotion || !canRipple) && state.phase == .refreshed {
+                try? await Task.sleep(for: .seconds(SwiftSimReloadVisualTimeline.waveDuration))
                 if !Task.isCancelled { onFinished() }
             }
         }
@@ -584,14 +441,14 @@ struct SwiftSimDeliveryFeedbackEffect: View {
 
     private func fallbackTimeline(topInset: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60,
-            paused: reduceMotion || state.phase == .failed || scenePhase != .active || animationFinished)) { tick in
+            paused: reduceMotion || state.phase == .failed || !active || animationFinished)) { tick in
             let sample = visualTimeline.sampled(at: ProcessInfo.processInfo.systemUptime,
-                ready: scenePhase == .active, state: state, estimatedRemaining: estimatedRemaining)
+                ready: active, state: state)
             let frame = sample.frame
             GeometryReader { _ in
                 ZStack(alignment: .top) {
                     fallback(frame: frame, corner: cornerRadius)
-                    if reduceMotion || state.phase == .failed {
+                    if reduceMotion || state.phase == .failed || (state.phase == .refreshed && !canRipple) {
                         Label(state.phase.title, systemImage: state.phase.symbol)
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 14)
@@ -615,14 +472,14 @@ struct SwiftSimDeliveryFeedbackEffect: View {
         }
     }
 
-    @ViewBuilder private func fallback(frame: SwiftSimReloadChoreography.Frame, corner: CGFloat) -> some View {
-        SwiftSimReloadAura(reveal: reduceMotion || state.phase == .failed ? 1 : frame.reveal,
+    @ViewBuilder private func fallback(frame: SwiftSimReloadVisualTimeline.Frame, corner: CGFloat) -> some View {
+        SwiftSimReloadAura(orbit: frame.orbit,
             cornerRadius: corner, failed: state.phase == .failed,
             reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
-            active: scenePhase == .active && frame.auraOpacity > 0)
+            active: active && frame.auraOpacity > 0)
             .opacity(reduceMotion || state.phase == .failed ? 1 : frame.auraOpacity)
-        if state.phase == .refreshed && frame.waveStarted && !frame.finished && !reduceMotion {
-            SwiftSimReloadLiquidWave(progress: frame.waveProgress, reduceTransparency: reduceTransparency)
+        if canRipple, let wave = frame.waveProgress, !frame.finished, !reduceMotion {
+            SwiftSimReloadLiquidWave(progress: wave, reduceTransparency: reduceTransparency)
         }
     }
 }
@@ -635,15 +492,6 @@ struct SwiftSimReloadWindowShape: UIViewRepresentable {
     @Binding var cornerRadius: CGFloat?
 
     static var fallbackRadius: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 55 : 18 }
-
-    /// The procedural ripple bends the held frame.
-    static var motionSupported: Bool {
-        #if canImport(MetalKit)
-        SwiftSimReloadGPU.isAvailable
-        #else
-        false
-        #endif
-    }
 
     @MainActor static func cornerRadius(for window: UIWindow) -> CGFloat {
         guard let screen = window.windowScene?.screen else { return fallbackRadius }
@@ -675,34 +523,94 @@ struct SwiftSimReloadWindowShape: UIViewRepresentable {
     }
 }
 
-/// Holds the pre-edit screen above the updated app through the final ripple frame.
-struct SwiftSimFrozenFrame: UIViewRepresentable {
-    let image: CGImage
+/// A separate, non-key window keeps the old compositor frame above app-root
+/// updates, including updates committed while SwiftUI is rebuilding the root.
+@MainActor
+private final class SwiftSimDeliveryFeedbackWindow {
+    private var window: UIWindow?
+    private var host: UIViewController?
 
-    func makeUIView(context: Context) -> Host { Host(image: image) }
-    func updateUIView(_ host: Host, context: Context) { host.update(image: image) }
+    private var sourceWindow: UIWindow? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows).filter(\.isKeyWindow)
+        return windows.count == 1 ? windows.first : nil
+    }
 
-    final class Host: UIView {
-        private let snapshot: UIImageView
+    func holdFrame() -> (() -> Void)? {
+        guard !UIAccessibility.isReduceMotionEnabled, let source = sourceWindow,
+              !source.isHidden, !source.bounds.isEmpty, source.layer.presentation() != nil,
+              let snapshot = source.snapshotView(afterScreenUpdates: false),
+              let window = prepareWindow(source),
+              let container = window.rootViewController?.view else { return nil }
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
+        snapshot.frame = container.bounds
+        snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.insertSubview(snapshot, at: 0)
+        return { snapshot.removeFromSuperview() }
+    }
 
-        init(image: CGImage) {
-            self.snapshot = UIImageView(image: UIImage(cgImage: image))
-            super.init(frame: .zero)
-            isUserInteractionEnabled = false
-            accessibilityElementsHidden = true
-            addSubview(snapshot)
+    func show(_ observer: SwiftSimDeliveryFeedbackObserver) {
+        guard let source = sourceWindow, let window = prepareWindow(source) else { return }
+        if let container = window.rootViewController, host == nil {
+            let host = UIHostingController(rootView: SwiftSimDeliveryFeedbackOverlay(observer: observer, window: window))
+            host.view.backgroundColor = .clear
+            host.view.frame = container.view.bounds
+            host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addChild(host)
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            self.host = host
         }
-        required init?(coder: NSCoder) { nil }
+        window.isHidden = false
+    }
 
-        func update(image: CGImage) {
-            if snapshot.image?.cgImage !== image { snapshot.image = UIImage(cgImage: image) }
+    private func prepareWindow(_ source: UIWindow) -> UIWindow? {
+        guard let scene = source.windowScene else { return nil }
+        if let window, window.windowScene === scene { return window }
+        hide()
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = source.windowLevel + 1
+        window.isUserInteractionEnabled = false
+        window.accessibilityElementsHidden = true
+        window.backgroundColor = .clear
+        window.overrideUserInterfaceStyle = source.traitCollection.userInterfaceStyle
+        let container = UIViewController()
+        container.view.backgroundColor = .clear
+        window.rootViewController = container
+        self.window = window
+        return window
+    }
+
+    func hide() {
+        window?.isHidden = true
+        window?.rootViewController = nil
+        host = nil
+        window = nil
+    }
+}
+
+private struct SwiftSimDeliveryFeedbackOverlay: View {
+    @ObservedObject var observer: SwiftSimDeliveryFeedbackObserver
+    weak var window: UIWindow?
+    @State private var active = true
+
+    var body: some View {
+        Group {
+            if let state = observer.presentation {
+                SwiftSimDeliveryFeedbackEffect(state: state,
+                    onFinished: { observer.finishPresentation(requestID: state.requestID, sequence: state.sequence) },
+                    canRipple: observer.hasHeldFrame, activeOverride: active)
+                    .id(state.requestID)
+            }
         }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            snapshot.frame = window.map { convert($0.bounds, from: $0) } ?? bounds
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { event in
+            if event.object as? UIScene === window?.windowScene { active = true }
         }
-
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { event in
+            if event.object as? UIScene === window?.windowScene { active = false }
+        }
     }
 }
 #endif
