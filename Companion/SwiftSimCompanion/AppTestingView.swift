@@ -10,6 +10,7 @@ struct AppTestingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var pending: AppTestingHandoff?
+    @State private var authenticatedLaunch: AppTestingHandoff?
     @State private var launching = false
     @State private var approvalStage: ActivityCenter.TestingApprovalStage?
     @State private var approvalTask: Task<Void, Never>?
@@ -19,6 +20,7 @@ struct AppTestingView: View {
     @State private var request: AppTestingRequest?
     @State private var requestMacID: String?
     @State private var approvalToRetry: AppTestingHandoff?
+    @State private var restoredApproval: AppTestingHandoff?
     @State private var approved = false
     @State private var checkingRequest = true
     @State private var requestLoadFailed = false
@@ -83,6 +85,12 @@ struct AppTestingView: View {
                 requestEnded = target != nil && request == nil
                 if let saved, saved.matches(app: appBundleID, macID: requestMacID),
                    request?.id == saved.approval?.id, !approved {
+                    if saved.runnerReturnedAt != nil {
+                        approvalToRetry = saved
+                        restoredApproval = saved
+                        resumeApprovalWhenActive()
+                        return
+                    }
                     pending = saved
                     launching = true
                     message = "Follow any prompts in the testing app to continue."
@@ -104,7 +112,10 @@ struct AppTestingView: View {
             .onChange(of: sessionStore.appTestingReturnURL) { _, _ in consumeReturn() }
             .onChange(of: sessionStore.appTestingAutoAllowRequestID) { _, _ in autoStart() }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active, !consumeReturn() { autoStart() }
+                if phase == .active {
+                    launchWhenActive()
+                    if !resumeApprovalWhenActive(), !consumeReturn() { autoStart() }
+                }
             }
             .onDisappear { approvalTask?.cancel() }
         }
@@ -252,8 +263,59 @@ struct AppTestingView: View {
         var intent = request
         intent?.minutes = selectedMinutes
         let launch = AppTestingHandoff(approval: intent, minutes: selectedMinutes, macID: requestMacID)
+        guard intent != nil else { openRunner(launch); return }
+        launching = true
+        approvalStage = .authenticating
+        approvalTask = Task {
+            defer {
+                approvalTask = nil
+                approvalStage = nil
+                if !Task.isCancelled { consumeReturn() }
+            }
+            do {
+                try await sessionStore.activity.authorizeTestingHandoff(launch) {
+                    authenticatedLaunch = launch
+                    launchWhenActive()
+                }
+            } catch ActivityCenter.TestingApprovalError.authenticationFailed {
+                launching = false
+                showProblem("Testing approval requires device authentication", message: "Confirm in Swift Sim before the testing app opens.")
+            } catch ActivityCenter.TestingApprovalError.expired {
+                launching = false
+                requestEnded = true
+                showProblem("This test has ended", message: "Ask your agent for a new request.")
+            } catch {
+                launching = false
+                if !Task.isCancelled {
+                    showProblem("Approval isn't confirmed", message: "Check your Mac connection, then try again.", diagnostic: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func launchWhenActive() {
+        guard scenePhase == .active, let handoff = authenticatedLaunch else { return }
+        authenticatedLaunch = nil
+        guard request?.id == handoff.approval?.id,
+              sessionStore.activity.canLaunchTestingHandoff(handoff) else {
+            launching = false
+            showProblem("Approval isn't confirmed", message: "Check the pending request and try again.")
+            return
+        }
+        openRunner(handoff)
+    }
+
+    @discardableResult
+    private func resumeApprovalWhenActive() -> Bool {
+        guard scenePhase == .active, let handoff = restoredApproval, !launching, approvalTask == nil else { return false }
+        restoredApproval = nil
+        sendApproval(handoff, retry: true)
+        return true
+    }
+
+    private func openRunner(_ launch: AppTestingHandoff) {
         pending = launch
-        UserDefaults.standard.set(try? JSONEncoder().encode(launch), forKey: AppTestingHandoff.storageKey)
+        saveHandoff(launch)
         launching = true
         returned = false
         message = "Follow any prompts in the testing app. Swift Sim will confirm your approval when you return."
@@ -270,6 +332,10 @@ struct AppTestingView: View {
         UserDefaults.standard.removeObject(forKey: AppTestingHandoff.storageKey)
     }
 
+    private func saveHandoff(_ handoff: AppTestingHandoff) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(handoff), forKey: AppTestingHandoff.storageKey)
+    }
+
     private var savedHandoff: AppTestingHandoff? {
         UserDefaults.standard.data(forKey: AppTestingHandoff.storageKey)
             .flatMap { try? JSONDecoder().decode(AppTestingHandoff.self, from: $0) }
@@ -280,15 +346,17 @@ struct AppTestingView: View {
         guard scenePhase == .active, !checkingRequest, !requestLoadFailed, !approved, approvalTask == nil,
               let url = sessionStore.appTestingReturnURL else { return false }
         sessionStore.appTestingReturnURL = nil
-        guard let handoff = pending, let receipt = handoff.receipt(from: url) else { return false }
-        clearHandoff()
+        guard var handoff = pending, let receipt = handoff.acceptReturn(from: url) else { return false }
         returned = receipt == .returned
         if returned, let approval = handoff.approval {
             guard request?.id == approval.id, request?.canAllow == true else { return false }
+            pending = nil
+            saveHandoff(handoff)
             request = approval
             sendApproval(handoff)
             return true
         }
+        clearHandoff()
         if returned {
             problem = nil
             message = "Testing opened. Your agent will check the connection before using the phone."
@@ -308,7 +376,7 @@ struct AppTestingView: View {
     private func sendApproval(_ handoff: AppTestingHandoff, retry: Bool = false) {
         guard let item = handoff.approval, approvalTask == nil else { return }
         launching = true
-        approvalStage = retry ? .checking : .authenticating
+        approvalStage = retry ? .checking : .sending
         problem = nil
         message = nil
         approvalToRetry = handoff
@@ -319,18 +387,20 @@ struct AppTestingView: View {
                 approvalTask = nil
             }
             do {
-                let result = try await sessionStore.activity.approveTesting(item, macID: handoff.macID, retry: retry) {
+                let result = try await sessionStore.activity.approveTesting(item, macID: handoff.macID, retry: retry, handoff: handoff) {
                     approvalStage = $0
                 }
                 approved = true
                 approvalToRetry = nil
                 request = result
+                clearHandoff()
                 message = "Approved testing for \(result.name) for \(result.minutes ?? 10) minutes."
             } catch ActivityCenter.TestingApprovalError.authenticationFailed {
                 showProblem("Testing approval requires device authentication", message: "Tap Retry and confirm with Face ID, Touch ID or your device passcode.")
             } catch ActivityCenter.TestingApprovalError.expired {
                 approvalToRetry = nil
                 requestEnded = true
+                clearHandoff()
                 showProblem("This test has ended", message: "Ask your agent for a new request.")
             } catch {
                 showProblem("Approval isn't confirmed", message: "Reconnect your Mac, then tap Retry to check. Testing may already have started.", diagnostic: error.localizedDescription)
