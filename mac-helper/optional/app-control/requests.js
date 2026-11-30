@@ -197,10 +197,13 @@ export async function handleTestingRequestRoutes({
   try {
     let result;
     if (req.method === "GET") {
+      const audience = url.searchParams.get("deviceId");
+      if (!audience || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(audience))
+        throw Error("A testing request needs its notification registration.");
       result = await service.get(
         match[1] === "pending" ? null : match[1],
         url.searchParams.get("app"),
-        url.searchParams.get("deviceId"),
+        audience,
       );
       if (result.code === "APP_CONTROL_REQUEST_REQUIRED")
         result = { schemaVersion: 1, outcome: "no-pending-request", ...(result.busy ? { busy: result.busy } : {}) };

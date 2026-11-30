@@ -114,7 +114,7 @@ test(
         { encoding: "utf8", timeout: 60_000 },
       );
       assert.equal(built.status, 0, built.stderr);
-      for (const args of [[], ["blocked-main"]]) {
+      for (const args of [[], ["blocked-main"], ["idle-blocked-main"]]) {
         const tested = spawnSync(binary, args, { encoding: "utf8", timeout: 3_000 });
         assert.equal(tested.status, 0, tested.stderr);
       }

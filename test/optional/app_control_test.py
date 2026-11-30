@@ -22,14 +22,15 @@ class Fake:
         self.calls = []; self.front = APP; self.device = 'fixture-phone'; self.version = c.VERSION
         self.text = 'TextField, value: empty'; self.broken = None; self.capture_scope = 'app'; self.source_app = APP
         self.locked = False
-        self.caps = list(CAPS); self.lifetime = 480; self.duration = 600
+        self.caps = list(CAPS); self.lifetime = 480; self.duration = 600; self.idle = 240
         self.action_result = {'message':'sent'}; self.activate_result = {}
     def call(self, method, params=None):
         params = params or {}; self.calls.append((method, params))
         if method == self.broken: raise RuntimeError('SECRET provider failure must not escape')
         if method == 'device_info': return {'server_version':self.version,'protocol_version':1,'device_id':self.device,
             'capabilities':self.caps,'point_width':390,'point_height':844,'system':{'screen_locked':self.locked,'foreground_app':self.front},
-            'swift_sim_lifetime':{'maximum_seconds':3600 if self.version==c.BOUNDED_VERSION else 600,'duration_seconds':self.duration,'seconds_remaining':self.lifetime}}
+            'swift_sim_lifetime':{'maximum_seconds':3600 if self.version in c.ADJUSTABLE_VERSIONS else 600,'duration_seconds':self.duration,'seconds_remaining':self.lifetime,
+                'idle_timeout_seconds':c.IDLE_TIMEOUT_SECONDS,'idle_seconds_remaining':self.idle}}
         if method == 'activate_app': return {'foreground_app':self.front, **self.activate_result}
         if method == 'page_source': return {'bundle_id':self.source_app,'source':self.text,'keyboard':{'visible':False},'channel':{'recommended':'tree'}}
         if method == 'find_element': return {'exists':True,'hittable':True,'ref':'app-bound-reference'}
@@ -66,7 +67,7 @@ class ControlTests(unittest.TestCase):
         self.assertFalse((self.root/'session.json').exists())
 
     def request(self):
-        self.configure();self.fake.version=c.BOUNDED_VERSION;self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1'])
+        self.configure();self.fake.version=c.BOUNDED_VERSION;self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1','swift_sim_idle_expiry_v1'])
         c.private_write(self.root/'installation.json',{'version':c.BOUNDED_VERSION})
         value=self.run_control('request-create','--app',APP,'--name','Fixture','--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001')
         self.fake.calls=[]
@@ -112,6 +113,43 @@ class ControlTests(unittest.TestCase):
         c.private_write(self.root/'request.json',saved)
         self.code('APPROVAL_REQUIRED',lambda:self.run_control(*scope))
 
+    def test_native_idle_retirement_preserves_offline_lease_and_unblocks_on_confirmed_stop(self):
+        request = self.request()
+        approval = ['request-approve', '--request', request, '--authority', 'a'*64,
+                    '--audience', '00000000-0000-4000-8000-000000000001']
+        self.run_control(*approval)
+        self.run_control('open', '--app', APP, '--request', request, '--authority', 'a'*64)
+        session_path = self.root/'session.json'
+        session = c.private_read(session_path)
+        self.assertGreater(session['expiresAt'], session['idleEndsAt'])
+        session['idleEndsAt'] = time.time() - 1
+        c.private_write(session_path, session)
+        status_args = ['request-get', '--request', request, '--authority', 'a'*64]
+        with patch.object(c.socket, 'create_connection', side_effect=TimeoutError):
+            self.assertEqual(self.run_control(*status_args)['outcome'], 'request-consumed')
+            self.assertTrue(session_path.exists())
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            status = self.run_control(*status_args)
+        self.assertEqual(status['outcome'], 'request-closed')
+        self.assertIsNotNone(status['request']['endedAt'])
+        self.assertFalse(session_path.exists())
+        reopened = self.run_control('request-get', '--app', APP, '--authority', 'a'*64,
+                                    '--audience', '00000000-0000-4000-8000-000000000001')
+        self.assertEqual(reopened['outcome'], 'request-closed')
+        self.code('REQUEST_REQUIRED', lambda: self.run_control('request-get', '--app', APP, '--authority', 'a'*64,
+                                                              '--audience', '00000000-0000-4000-8000-000000000002'))
+
+    def test_previous_adjustable_runner_has_a_hard_deadline_without_idle_expiry(self):
+        request = self.request()
+        self.fake.version = c.DURATION_BOUNDED_VERSION
+        self.fake.caps.remove('swift_sim_idle_expiry_v1')
+        c.private_write(self.root/'installation.json', {'version':c.DURATION_BOUNDED_VERSION})
+        self.run_control('request-approve', '--request', request, '--authority', 'a'*64,
+                         '--audience', '00000000-0000-4000-8000-000000000001')
+        result = self.run_control('open', '--app', APP, '--request', request, '--authority', 'a'*64)
+        self.assertIsNone(result['idleEndsAt'])
+        self.assertTrue(result['automaticStopOnPhone'])
+
     def test_expiry_wrong_pairing_and_other_app_invalidate_request(self):
         request=self.request()
         self.code('REQUEST_REQUIRED',lambda:self.run_control('request-get','--request',request,'--authority','b'*64))
@@ -155,7 +193,7 @@ class ControlTests(unittest.TestCase):
         c.private_write(self.root/'installation.json',{'version':c.LEGACY_BOUNDED_VERSION})
         self.code('BOUNDED_SETUP_REQUIRED',lambda:self.run_control('request-create','--app',APP,'--name','Fixture','--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001'))
     def test_bounded_runner_shortens_local_lease_without_renewing_phone(self):
-        self.fake.version=c.BOUNDED_VERSION;self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1'])
+        self.fake.version=c.BOUNDED_VERSION;self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1','swift_sim_idle_expiry_v1'])
         opened=self.opened()
         self.assertTrue(opened['automaticStopOnPhone']);self.assertEqual(opened['expiresInSeconds'],478)
         self.assertNotIn('config',[m for m,_ in self.fake.calls])
@@ -186,12 +224,17 @@ class ControlTests(unittest.TestCase):
         with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
             self.assertTrue(self.run_control('close', '--session', opened["session"])["runnerStopped"])
         self.assertEqual(self.run_control('request-get', '--request', pending, *scope)["outcome"], "request-pending")
-        self.assertEqual(self.run_control('request-get', '--request', current, *scope, *audience)["outcome"], "request-closed")
+        finished = self.run_control('request-get', '--request', current, *scope, *audience)
+        self.assertEqual(finished["outcome"], "request-closed")
+        self.assertEqual(finished["nextRequest"]["id"], pending)
+        self.assertEqual(finished["nextRequest"]["state"], "pending")
+        cli_finished = self.run_control('request-get', '--request', current, *scope)
+        self.assertNotIn("nextRequest", cli_finished)
         self.code('APPROVAL_REQUIRED', lambda: self.run_control('open', '--app', 'dev.other.target', '--request', pending, *scope))
     def test_bounded_claim_requires_capability_and_finite_remaining_time(self):
         self.configure();self.fake.version=c.BOUNDED_VERSION
         self.code('UPDATE_REQUIRED',lambda:self.run_control('check'))
-        self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1'])
+        self.fake.caps.extend(['swift_sim_lifetime_v1','swift_sim_duration_v1','swift_sim_idle_expiry_v1'])
         for invalid in [float('nan'),float('inf'),True,601,-1]:
             self.fake.lifetime=invalid
             self.code('UPDATE_REQUIRED',lambda:self.run_control('check'))

@@ -150,6 +150,30 @@ test("testing routes reject public, unauthorized and invalid approval bodies bef
   }
 });
 
+test("testing status requires the exact phone registration before reading a lease", async () => {
+  let reads = 0;
+  for (const value of [null, "some-other-device", ID]) {
+    const url = new URL("http://private/api/app-testing/pending");
+    if (value) url.searchParams.set("deviceId", value);
+    const res = response();
+    await handleTestingRequestRoutes({
+      req: { method: "GET" }, res, url,
+      privateHelper: true,
+      authorize: async () => true,
+      service: {
+        get: async (_id, _app, audience) => {
+          reads++;
+          assert.equal(audience, ID);
+          return { outcome: "no-pending-request" };
+        },
+      },
+      installationId: () => "mac-one",
+    });
+    assert.equal(res.statusCode, value === ID ? 200 : 400);
+  }
+  assert.equal(reads, 1);
+});
+
 test("pairing rotation during asynchronous body receipt refuses approval", async () => {
   let authorized = true;
   let effects = 0;

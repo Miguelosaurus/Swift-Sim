@@ -24,7 +24,10 @@ import uuid
 
 VERSION = "1.98.16"
 LEGACY_BOUNDED_VERSION = "1.98.16-swiftsim.1"
-BOUNDED_VERSION = "1.98.16-swiftsim.2"
+DURATION_BOUNDED_VERSION = "1.98.16-swiftsim.2"
+BOUNDED_VERSION = "1.98.16-swiftsim.3"
+ADJUSTABLE_VERSIONS = (DURATION_BOUNDED_VERSION, BOUNDED_VERSION)
+IDLE_TIMEOUT_SECONDS = 300
 DURATIONS = [5, 10, 30, 60]
 MAX_FILE = 64 * 1024
 BUNDLE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\Z")
@@ -50,7 +53,7 @@ GUIDANCE = {
     "SESSION_ENDING": "This phone testing session is ending. Let it stop, then tap Start App Testing for a fresh session; reconnecting does not extend its deadline.",
     "REQUEST_REQUIRED": "This testing request is missing, expired, or belongs to another phone or Mac pairing. Start a new request; no input was sent.",
     "APPROVAL_REQUIRED": "Allow this exact testing request in Swift Sim before the agent uses the phone.",
-    "BOUNDED_SETUP_REQUIRED": "Update the optional testing runner with app-control setup --reinstall using this phone's existing signing settings. Adjustable approval requires Swift Sim App Testing 1.98.16-swiftsim.2.",
+    "BOUNDED_SETUP_REQUIRED": "Update the optional testing runner with app-control setup --reinstall using this phone's existing signing settings. Adjustable approval requires Swift Sim App Testing 1.98.16-swiftsim.2 or later.",
 }
 
 class ControlError(Exception):
@@ -148,11 +151,11 @@ class Provider:
             return self.client.pair(self.host, "Swift Sim App Testing", plain=False, timeout=85, store_key="swift-sim")
 
 def phone_lifetime(value):
-    if value.get("server_version") not in [LEGACY_BOUNDED_VERSION, BOUNDED_VERSION]: return None
+    if value.get("server_version") not in (LEGACY_BOUNDED_VERSION, *ADJUSTABLE_VERSIONS): return None
     if "swift_sim_lifetime_v1" not in value.get("capabilities", []): fail("UPDATE_REQUIRED")
     lifetime = value.get("swift_sim_lifetime", {})
     seconds = lifetime.get("seconds_remaining")
-    adjustable = value.get("server_version") == BOUNDED_VERSION
+    adjustable = value.get("server_version") in ADJUSTABLE_VERSIONS
     maximum = 3600 if adjustable else 600
     duration = lifetime.get("duration_seconds") if adjustable else 600
     if adjustable and ("swift_sim_duration_v1" not in value.get("capabilities", []) or isinstance(duration, bool) or duration not in [m * 60 for m in DURATIONS]): fail("UPDATE_REQUIRED")
@@ -161,10 +164,30 @@ def phone_lifetime(value):
     if seconds < 5: fail("SESSION_ENDING")
     return seconds
 
+def phone_idle_remaining(value):
+    if value.get("server_version") != BOUNDED_VERSION: return None
+    lifetime = value.get("swift_sim_lifetime", {})
+    idle = lifetime.get("idle_seconds_remaining")
+    if ("swift_sim_idle_expiry_v1" not in value.get("capabilities", [])
+            or lifetime.get("idle_timeout_seconds") != IDLE_TIMEOUT_SECONDS
+            or type(idle) not in (int, float) or not math.isfinite(idle)
+            or not 0 <= idle <= IDLE_TIMEOUT_SECONDS):
+        fail("UPDATE_REQUIRED")
+    if idle < 5: fail("SESSION_ENDING")
+    return idle
+
+def remember_idle_deadline(session, info):
+    idle = phone_idle_remaining(info)
+    if idle is not None: session["idleEndsAt"] = time.time() + idle
+
+def lease_deadline(session):
+    return min(session["expiresAt"], session.get("idleEndsAt", session["expiresAt"]))
+
 def validate_provider_info(value):
-    if value.get("server_version") not in [VERSION, LEGACY_BOUNDED_VERSION, BOUNDED_VERSION] or value.get("protocol_version") != 1: fail("UPDATE_REQUIRED")
+    if value.get("server_version") not in (VERSION, LEGACY_BOUNDED_VERSION, *ADJUSTABLE_VERSIONS) or value.get("protocol_version") != 1: fail("UPDATE_REQUIRED")
     if not {"envelope_v1", "remote_ui", "find_element_ref", "stop_server"}.issubset(value.get("capabilities", [])): fail("UPDATE_REQUIRED")
     phone_lifetime(value)
+    phone_idle_remaining(value)
 
 def checked_info(provider, profile, foreground=None):
     value = provider.call("device_info")
@@ -194,7 +217,7 @@ def observation(provider, profile, session, root, text_filter=None):
     if text_filter: params["filter"] = {"text": text_filter}
     value = provider.call("page_source", params)
     if value.get("bundle_id") != session["app"]: fail("FOREGROUND_REQUIRED")
-    checked_info(provider, profile, session["app"])
+    remember_idle_deadline(session, checked_info(provider, profile, session["app"]))
     source = value.get("source")
     if not isinstance(source, str): fail("UNAVAILABLE")
     session["observation"] = {"id": secrets.token_hex(12), "at": time.time(), "used": False,
@@ -228,7 +251,8 @@ def busy_lease(root, audience=None):
     if audience is not None and session.get("audience") != audience: return None
     return {"app": session["app"], "name": session.get("name") or session["app"],
         "startedAt": session.get("startedAt"), "leaseEndsAt": session["expiresAt"],
-        "state": "ending" if session["expiresAt"] <= time.time() else "active"}
+        "idleEndsAt": session.get("idleEndsAt"),
+        "state": "ending" if lease_deadline(session) <= time.time() else "active"}
 
 def lease_busy(lease):
     raise ControlError("SESSION_BUSY", busy=lease)
@@ -275,6 +299,13 @@ def request_result(root, a, value):
         "request": {key: value[key] for key in REQUEST_FIELDS if key in value}, "maximumSeconds": 3600}
     if a.command == "request-get" and a.audience:
         if occupied := busy_lease(root, a.audience): result["busy"] = occupied
+        if not occupied and value.get("leaseStartedAt") is not None and value["state"] in ["closed", "cancelled"]:
+            active_path = root / "request.json"
+            successor = private_read(active_path) if active_path.exists() else None
+            if (successor and successor.get("state") == "pending" and successor.get("authority") == a.authority
+                    and successor.get("audience") == a.audience and successor.get("deviceId") == value.get("deviceId")
+                    and time.time() < successor.get("expiresAt", 0)):
+                result["nextRequest"] = {key: successor[key] for key in REQUEST_FIELDS if key in successor}
     return result
 
 def testing_request(root, a, provider_factory=Provider):
@@ -283,6 +314,9 @@ def testing_request(root, a, provider_factory=Provider):
     if not a.authority or not re.fullmatch(r"[a-f0-9]{64}", a.authority): fail("REQUEST_REQUIRED")
     value = private_read(path) if path.exists() else None
     waiting = private_read(waiting_path) if waiting_path.exists() else None
+    if busy_lease(root) and a.command in ["request-create", "request-get"]:
+        if reconcile_expired_runner(root) and path.exists():
+            value = private_read(path)
     occupied = busy_lease(root)
     active = value and value.get("authority") == a.authority and value.get("createdAt", now + 1) <= now < value.get("expiresAt", 0) and value.get("state") in ["pending", "approved", "consumed"]
     waiting_active = waiting and waiting.get("authority") == a.authority and now < waiting.get("expiresAt", 0)
@@ -305,7 +339,7 @@ def testing_request(root, a, provider_factory=Provider):
             if occupied: lease_busy(occupied)
             fail("SESSION_BUSY")
         installed = private_read(root / "installation.json") if (root / "installation.json").exists() else {}
-        if installed.get("version") != BOUNDED_VERSION: fail("BOUNDED_SETUP_REQUIRED")
+        if installed.get("version") not in ADJUSTABLE_VERSIONS: fail("BOUNDED_SETUP_REQUIRED")
         profile = read_profile(root)
         if not a.app or not BUNDLE.fullmatch(a.app) or a.app.startswith("com.apple.") or not a.name or not 1 <= len(a.name) <= 80: fail("INVALID_OPTIONS")
         try: uuid.UUID(a.audience)
@@ -336,6 +370,10 @@ def testing_request(root, a, provider_factory=Provider):
                 terminal["state"] = "cancelled"
                 private_write(path if terminal is value else finished_path, terminal)
             return request_result(root, a, terminal)
+    if a.command == "request-get" and not a.request and a.audience and not active:
+        if (request_matches(value, a) and value.get("state") in ["closed", "cancelled"]
+                and value.get("leaseStartedAt") is not None and 0 <= now - value.get("endedAt", 0) <= 300):
+            return request_result(root, a, value)
     if not active or not request_matches(value, a):
         raise ControlError("REQUEST_REQUIRED", busy=busy_lease(root, a.audience) if a.audience else None)
     if a.command == "request-approve":
@@ -373,13 +411,33 @@ def close_runner(provider, profile, root, allow_unleased=False):
         except OSError: break
         time.sleep(0.2)
     if not closed: fail("STOP_UNCONFIRMED")
-    if session.get("request") and (root / "request.json").exists():
-        request = private_read(root / "request.json")
+    retire_lease(root, session)
+    return {"outcome": "session-closed", "runnerStopped": True}
+
+def retire_lease(root, session):
+    request_path = root / "request.json"
+    if session.get("request") and request_path.exists():
+        request = private_read(request_path)
         if request.get("id") == session["request"]:
             request.update(state="closed", endedAt=time.time())
-            private_write(root / "request.json", request)
-    if (root / "session.json").exists(): (root / "session.json").unlink()
-    return {"outcome": "session-closed", "runnerStopped": True}
+            private_write(request_path, request)
+    (root / "session.json").unlink(missing_ok=True)
+
+def reconcile_expired_runner(root):
+    path = root / "session.json"
+    if not path.exists(): return False
+    session = private_read(path)
+    if not session.get("automaticStopOnPhone") or time.time() < lease_deadline(session): return False
+    profile = read_profile(root)
+    if session.get("deviceId", profile["deviceId"]) != profile["deviceId"]: return False
+    try:
+        with socket.create_connection((profile["host"], profile["port"]), timeout=0.4): pass
+    except ConnectionRefusedError:
+        retire_lease(root, session)
+        return True
+    except OSError:
+        pass  # An unreachable phone does not prove that the runner shut down.
+    return False
 
 def execute(args, root, provider_factory=Provider):
     a = parse(args)
@@ -406,7 +464,7 @@ def execute(args, root, provider_factory=Provider):
             session = private_read(root / "session.json") if (root / "session.json").exists() else None
             return {"outcome": "configured" if configured else "disabled", "configured": configured,
                 "backgroundWorker": False, "phoneConnection": "not-probed", "sessionActive": bool(session),
-                "sessionExpired": bool(session and time.time() >= session["expiresAt"]),
+                "sessionExpired": bool(session and time.time() >= lease_deadline(session)),
                 "provider": "ictrl", "version": VERSION}
         if a.command in ["pair", "configure"]:
             if (root / "session.json").exists(): fail("SESSION_BUSY")
@@ -435,6 +493,7 @@ def execute(args, root, provider_factory=Provider):
             return {"outcome": "configured", "configured": True, "provider": "ictrl", "version": VERSION}
         profile = read_profile(root)
         if a.command in ["check", "open"]:
+            reconcile_expired_runner(root)
             if occupied := busy_lease(root): lease_busy(occupied)
         provider = provider_factory(root, profile)
         if a.command == "check":
@@ -446,7 +505,8 @@ def execute(args, root, provider_factory=Provider):
             if info.get("system", {}).get("screen_locked") is not False: fail("PHONE_LOCKED")
             return {"outcome": "ready", "phoneConnection": "authenticated", "phoneUnlocked": True,
                 "inputAuthorized": False, "backgroundWorker": False, "provider": "ictrl", "version": info["server_version"],
-                "automaticStopOnPhone": phone_lifetime(info) is not None}
+                "automaticStopOnPhone": phone_lifetime(info) is not None,
+                "idleStopOnPhone": phone_idle_remaining(info) is not None}
         if a.command == "open":
             if not a.app or not BUNDLE.fullmatch(a.app) or a.app.startswith("com.apple."): fail("INVALID_OPTIONS")
             minutes = 10 if a.minutes is None else a.minutes
@@ -462,7 +522,7 @@ def execute(args, root, provider_factory=Provider):
                 if request["state"] != "approved": fail("APPROVAL_REQUIRED")
                 if request["deviceId"] != profile["deviceId"]: fail("DEVICE_CHANGED")
                 if remaining is None: fail("BOUNDED_SETUP_REQUIRED")
-                if info.get("server_version") != BOUNDED_VERSION: fail("BOUNDED_SETUP_REQUIRED")
+                if info.get("server_version") not in ADJUSTABLE_VERSIONS: fail("BOUNDED_SETUP_REQUIRED")
                 chosen = request.get("minutes", 10)
                 if a.minutes is not None and a.minutes > chosen: fail("APPROVAL_REQUIRED")
                 if info.get("swift_sim_lifetime", {}).get("duration_seconds") != chosen * 60: fail("UPDATE_REQUIRED")
@@ -471,7 +531,8 @@ def execute(args, root, provider_factory=Provider):
             seconds = min(minutes * 60, max(0, remaining - 2)) if remaining is not None else minutes * 60
             started = time.time()
             session = {"id": secrets.token_hex(16), "app": a.app, "startedAt": started, "expiresAt": started + seconds,
-                "automaticStopOnPhone": remaining is not None}
+                "deviceId": profile["deviceId"], "automaticStopOnPhone": remaining is not None}
+            remember_idle_deadline(session, info)
             if a.request:
                 session.update(request=a.request, name=request["name"], audience=request["audience"])
             private_write(root / "session.json", session)
@@ -488,7 +549,8 @@ def execute(args, root, provider_factory=Provider):
                 return {"outcome": "needs-user-action", "code": "APP_CONTROL_FOREGROUND_REQUIRED", "session": session["id"],
                     "guidance": GUIDANCE["FOREGROUND_REQUIRED"] + " Use this session to inspect or close."}
             return {"outcome": "session-open", "session": session["id"], "expiresInSeconds": int(seconds),
-                "automaticStopOnPhone": remaining is not None, "settling": settling_feedback(activated), **observed}
+                "automaticStopOnPhone": remaining is not None, "idleEndsAt": session.get("idleEndsAt"),
+                "settling": settling_feedback(activated), **observed}
         session = session_for(root, a.session, allow_expired=a.command == "close")
         if a.command == "close":
             return close_runner(provider, profile, root)
@@ -498,16 +560,16 @@ def execute(args, root, provider_factory=Provider):
             if (request.get("id") != session["request"] or request.get("state") != "consumed"
                     or request.get("app") != session["app"] or request.get("deviceId") != profile["deviceId"]):
                 fail("APPROVAL_REQUIRED")
-            checked_info(provider, profile, session["app"])
+            remember_idle_deadline(session, checked_info(provider, profile, session["app"]))
             session_for(root, a.session)
             return {"outcome": "record-scope", "app": session["app"], "request": session["request"],
-                "peer": str(ipaddress.ip_address(profile["host"])), "expiresAt": session["expiresAt"]}
+                "peer": str(ipaddress.ip_address(profile["host"])), "expiresAt": lease_deadline(session)}
         if a.command == "screen": return {"outcome": "observed", **observation(provider, profile, session, root, a.filter)}
         if a.command == "screenshot":
             info = checked_info(provider, profile, session["app"])
             value = provider.call("screenshot", {"bundle_id": session["app"], "format": "jpeg", "quality": 0.6, "scale": 1})
             if value.get("scope") != "app" or value.get("scoped_to") != session["app"]: fail("CAPTURE_UNAVAILABLE")
-            checked_info(provider, profile, session["app"])
+            remember_idle_deadline(session, checked_info(provider, profile, session["app"]))
             encoded = value.get("data", "")
             if not isinstance(encoded, str) or len(encoded) > 6 * 1024 * 1024: fail("CAPTURE_UNAVAILABLE")
             try: image = base64.b64decode(encoded, validate=True)

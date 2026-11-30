@@ -8,7 +8,7 @@ it or load its adapter. There is no new dependency in your app or the Debug SDK.
 ## Setup
 
 The providers are separately signed **iCTRL 1.98.16** and the bounded
-**Swift Sim App Testing 1.98.16-swiftsim.2** variant, based on source revision
+**Swift Sim App Testing 1.98.16-swiftsim.3** variant, based on source revision
 `c1e4268859ba858d1579f7b846a56cb40641b7f6`. The unchanged Python RPC client is
 packaged with attribution. Python 3.9 or later is used only when an app-control
 command runs; no pip packages, model, or cloud account are required.
@@ -100,6 +100,19 @@ The exact Debug build must connect to the private engine directly from the same
 Tailnet address as the approved runner. If the connection or approval changes,
 the command discards the capture. It makes no recording when ordinary input
 commands run and never replaces an existing output file.
+
+### When another test is running
+
+A second request reports which app is being tested and the hard lease deadline.
+Use `app-control request --app <bundle-id> --queue` to reserve the next request.
+It becomes eligible for its own approval after the current runner shuts down.
+Companion shows **Testing finished** when it sees the completed lease.
+
+The 1.98.16-swiftsim.3 runner stops after five minutes without app testing
+commands, even if the Mac disconnects. Readiness checks do not reset the idle
+timer. The time selected on the phone still caps the session. A previously
+installed 1.98.16-swiftsim.2 runner keeps its hard stop and supports the same
+approval flow. Update the optional runner to enable idle expiry.
 
 ## Agent workflow
 

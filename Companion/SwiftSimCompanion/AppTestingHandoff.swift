@@ -96,6 +96,7 @@ struct AppTestingRequest: Codable, Equatable {
     }
     var canAllow: Bool { isValid && Date().timeIntervalSince1970 < expiresAt && ["pending", "approved"].contains(state) }
     var isApproved: Bool { state == "approved" || state == "consumed" }
+    var finishedTesting: Bool { (state == "closed" || state == "cancelled") && endedAt != nil && leaseStartedAt != nil }
 }
 
 struct AppTestingBusy: Decodable, Equatable {
@@ -103,18 +104,19 @@ struct AppTestingBusy: Decodable, Equatable {
     let name: String
     let startedAt: TimeInterval?
     let leaseEndsAt: TimeInterval
+    let idleEndsAt: TimeInterval?
     let state: String
 
     var isValid: Bool {
         !name.isEmpty && name.count <= 256 && app.count <= 256
-            && leaseEndsAt.isFinite && (startedAt?.isFinite ?? true)
+            && leaseEndsAt.isFinite && (startedAt?.isFinite ?? true) && (idleEndsAt?.isFinite ?? true)
             && ["active", "ending"].contains(state)
     }
 
     var title: String {
         if state == "ending" { return "Waiting for \(name) testing to stop" }
         let deadline = Date(timeIntervalSince1970: leaseEndsAt).formatted(date: .omitted, time: .shortened)
-        return "Busy until \(deadline) · \(name)"
+        return "Busy: testing \(name) until \(deadline)"
     }
 }
 

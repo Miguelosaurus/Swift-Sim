@@ -21,6 +21,7 @@ struct AppTestingView: View {
     @State private var returned = false
     @State private var request: AppTestingRequest?
     @State private var busy: AppTestingBusy?
+    @State private var nextRequest: AppTestingRequest?
     @State private var requestMacID: String?
     @State private var approvalToRetry: AppTestingHandoff?
     @State private var restoredApproval: AppTestingHandoff?
@@ -87,6 +88,7 @@ struct AppTestingView: View {
                     request = result.request
                     requestMacID = result.macID
                     busy = result.busy
+                    nextRequest = result.next
                     approved = request?.isApproved == true
                 } catch {
                     requestLoadFailed = true
@@ -95,6 +97,12 @@ struct AppTestingView: View {
                 }
                 checkingRequest = false
                 requestEnded = target != nil && request == nil
+                if request?.finishedTesting == true {
+                    if saved?.approval?.id == request?.id { clearHandoff() }
+                    requestEnded = true
+                    message = "Testing finished."
+                    return
+                }
                 if let saved, saved.matches(app: appBundleID, macID: requestMacID),
                    request?.id == saved.approval?.id, !approved {
                     if saved.runnerReturnedAt != nil {
@@ -152,12 +160,14 @@ struct AppTestingView: View {
             ) {
                 guard !Task.isCancelled, !launching, request?.id == item?.id else { return }
                 busy = result.busy
-                request = result.request
-                if approved && result.request?.isApproved != true {
+                nextRequest = result.next
+                let finished = result.request?.finishedTesting == true
+                if !approved || result.request != nil { request = result.request }
+                if approved && result.request?.isApproved != true && (finished || busy == nil) {
                     approved = false
                     requestEnded = true
                     problem = nil
-                    message = "Testing finished."
+                    message = finished ? "Testing finished." : "Test ended."
                     return
                 }
             }
@@ -218,6 +228,14 @@ struct AppTestingView: View {
                       (!approved && busy != nil) ||
                       (request != nil && !approved && !requestLoadFailed && approvalToRetry == nil && request?.canAllow != true))
             if let problem { SupportIssueView(issue: problem) }
+            if let nextRequest, let requestMacID {
+                Button("Review test for \(nextRequest.name)") {
+                    if let target = AppTestingPushTarget(userInfo: ["appTestingRequestId": nextRequest.id, "macID": requestMacID]) {
+                        Task { await sessionStore.openTestingNotification(target) }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
             if !approved, let busy {
                 Label(busy.title, systemImage: "clock")
                     .font(.subheadline).foregroundStyle(.secondary)

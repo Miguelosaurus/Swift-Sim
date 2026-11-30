@@ -11,11 +11,13 @@ the downloaded source. These files do not enter any developer's app or Debug SDK
 test body begins. Its first Swift Sim launch may select 5, 10, 30 or 60 minutes,
 measured from that same start time. The selection is immutable; repeated launch
 callbacks and client connections cannot renew it. No selection leaves the
-ten-minute default. A guard also checks the deadline when dispatching RPCs. Expiry exits
+ten-minute default. The same timer also enforces a five-minute idle deadline.
+An authenticated app testing command can renew that deadline within the hard
+cap. Readiness checks and connection changes leave it alone. Expiry exits
 the testing process off the UI queue using `_exit`, so it does not wait on a
 stalled UI call, log lock, teardown handler, or Mac request. Normal teardown
-cancels the timer. This bounds this runner, not other automation software on
-the phone. Already-started input is not an atomic app/OS transaction.
+cancels the timer. Already-started input may take effect before the process
+stops.
 
 The runner advertises a distinct version/capability and remaining lifetime.
 The Mac validates the claim and caps its local lease to the remaining phone

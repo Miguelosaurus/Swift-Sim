@@ -4,6 +4,15 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.19 - 2026-11-30
+
+- Show the active app and lease deadline while a test owns the iPhone. Agents
+  can queue the next request for a separate approval.
+- Release the lease when the runner stops. The updated optional runner stops
+  after five minutes without app testing commands.
+- Wait for Companion's approval screen to be active before authenticating
+  and opening the testing runner.
+
 ## 0.6.18 - 2026-11-30
 
 - Measure display-link timing around an approved app-control scroll. The private

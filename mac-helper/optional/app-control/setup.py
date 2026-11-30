@@ -191,7 +191,7 @@ def execute(args, root):
             for name, data in clients.items(): (test_bundle / name).write_bytes(data)
             info = app / "Info.plist"
             value = plistlib.loads(info.read_bytes())
-            value.update(CFBundleIdentifier=bundle, CFBundleDisplayName="Swift Sim App Testing", CFBundleVersion="2")
+            value.update(CFBundleIdentifier=bundle, CFBundleDisplayName="Swift Sim App Testing", CFBundleVersion="3")
             info.write_bytes(plistlib.dumps(value))
             unsigned = work / "unsigned.ipa"
             with zipfile.ZipFile(unsigned, "w", compression=zipfile.ZIP_DEFLATED) as archive:
