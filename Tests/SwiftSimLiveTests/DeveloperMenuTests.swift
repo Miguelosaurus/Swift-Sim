@@ -4,6 +4,13 @@ import Testing
 @testable import SwiftSimLive
 
 @Test
+func remoteDeveloperCommandsAdmitFrameTimingArmAndRead() {
+    #expect(SwiftSimRemoteDeveloperTool(rawValue: "frame-timing-arm") == .frameTimingArm)
+    #expect(SwiftSimRemoteDeveloperTool(rawValue: "frame-timing-read") == .frameTimingRead)
+    #expect(SwiftSimRemoteDeveloperTool(rawValue: "frame-timing") == nil)
+}
+
+@Test
 func launcherSnapsWithinSafeAreaAndSurvivesRotation() {
     var placement = SwiftSimDeveloperLauncherPosition()
     let portrait = CGRect(x: 12, y: 70, width: 369, height: 730)
