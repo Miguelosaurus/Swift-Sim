@@ -131,15 +131,19 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     private func releaseFrozenFrame() {
         releaseFrame?()
         releaseFrame = nil
+        #if os(iOS)
+        overlay?.discardCapture()
+        #endif
     }
 
     func receive(_ info: [AnyHashable: Any]) {
         guard reducer.consume(info), let current = reducer.current else { return }
         dismissal?.cancel()
-        // A second edit may arrive before the previous ripple finishes. Keep
-        // the existing cover through the newer ripple so neither edit flashes.
+        // Keep a still-covered frame across overlapping applications. Once it
+        // has been revealed, the next edit must capture the now-visible app.
         #if os(iOS)
         if overlay?.sourceChanged == true { releaseFrozenFrame() }
+        if presentation?.requestID != current.requestID && !hasHeldFrame { overlay?.discardCapture() }
         #endif
         if current.phase == .failed { releaseFrozenFrame() }
         if current.phase == .applying, releaseFrame == nil, let release = holdFrame() {
@@ -192,6 +196,13 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
         releaseFrozenFrame()
     }
 
+    func revealAtContact(requestID: String, sequence: Int) {
+        guard presentation?.requestID == requestID, presentation?.sequence == sequence,
+              presentation?.phase == .refreshed else { return }
+        releaseFrame?()
+        releaseFrame = nil
+    }
+
     func finishPresentation(requestID: String, sequence: Int) {
         guard presentation?.phase == .refreshed else { return }
         dismissPresentation(requestID: requestID, sequence: sequence)
@@ -208,10 +219,10 @@ final class SwiftSimDeliveryFeedbackObserver: ObservableObject {
     }
 }
 
-/// The original one-second sweep for a fast receipt, followed by the original
-/// ripple. Start the clock only when the patch is proven and the image is ready.
+/// The original fast-sweep floor (229d7a3), followed by the original ripple.
+/// Start the clock only when the patch is proven and the image is ready.
 struct SwiftSimReloadVisualTimeline: Sendable {
-    static let sweepDuration = 1.0
+    static let sweepDuration = 1.4
     static let waveDuration = 2.1
 
     struct Frame: Sendable {
@@ -236,6 +247,9 @@ struct SwiftSimReloadVisualTimeline: Sendable {
         if ready, state.phase == .refreshed {
             if started { next.elapsed += min(max(0, now - (lastWallTime ?? now)), 1.0 / 15) }
             next.started = true
+        }
+        if elapsed < Self.sweepDuration, next.elapsed >= Self.sweepDuration {
+            next.elapsed = Self.sweepDuration
         }
         let position = next.elapsed / Self.sweepDuration
         let wave = position >= 1 ? min(1, (next.elapsed - Self.sweepDuration) / Self.waveDuration) : nil
@@ -424,6 +438,7 @@ struct SwiftSimReloadLiquidWave: View {
 struct SwiftSimDeliveryFeedbackEffect: View {
     let state: SwiftSimDeliveryFeedbackState
     var onFinished: () -> Void = {}
+    var onContact: () -> Void = {}
     var onDiscardCover: () -> Void = {}
     var canRipple = true
     var frozenImage: CGImage? = nil
@@ -465,7 +480,7 @@ struct SwiftSimDeliveryFeedbackEffect: View {
                     SwiftSimReloadProceduralFeedback(input: SwiftSimReloadRenderInput(
                         state: state, cornerRadius: cornerRadius,
                         lightAppearance: colorScheme == .light, active: active, frozenImage: frozenImage),
-                        onUnavailable: { proceduralAvailable = false }, onFinished: onFinished)
+                        onUnavailable: { proceduralAvailable = false }, onContact: onContact, onFinished: onFinished)
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 }
                 .ignoresSafeArea()
@@ -516,6 +531,9 @@ struct SwiftSimDeliveryFeedbackEffect: View {
                 .onAppear { visualTimeline = sample.timeline }
                 .onChange(of: tick.date) { _ in visualTimeline = sample.timeline }
                 .onChange(of: state.sequence) { _ in visualTimeline = sample.timeline }
+                .onChange(of: frame.waveProgress != nil) { started in
+                    if started { onContact() }
+                }
                 .onChange(of: frame.finished) { finished in
                     if finished { animationFinished = true; onFinished() }
                 }
@@ -620,12 +638,12 @@ private final class SwiftSimDeliveryFeedbackWindow {
         container.insertSubview(snapshot, at: 0)
         coveredWindow = source
         frozenImage = picture
-        return { [weak self] in
-            snapshot.removeFromSuperview()
-            guard self?.frozenImage === picture else { return }
-            self?.frozenImage = nil
-            self?.coveredWindow = nil
-        }
+        return { snapshot.removeFromSuperview() }
+    }
+
+    func discardCapture() {
+        frozenImage = nil
+        coveredWindow = nil
     }
 
     func show(_ observer: SwiftSimDeliveryFeedbackObserver) {
@@ -680,8 +698,9 @@ private struct SwiftSimDeliveryFeedbackOverlay: View {
             if let state = observer.presentation {
                 SwiftSimDeliveryFeedbackEffect(state: state,
                     onFinished: { observer.finishPresentation(requestID: state.requestID, sequence: state.sequence) },
+                    onContact: { observer.revealAtContact(requestID: state.requestID, sequence: state.sequence) },
                     onDiscardCover: { observer.discardCover(requestID: state.requestID, sequence: state.sequence) },
-                    canRipple: observer.hasHeldFrame, frozenImage: observer.frozenImage, activeOverride: active)
+                    canRipple: observer.frozenImage != nil, frozenImage: observer.frozenImage, activeOverride: active)
                     .id(state.requestID)
             }
         }

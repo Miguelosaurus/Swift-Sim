@@ -4,7 +4,7 @@ Hot reload lets you see compatible code changes in a running Debug app without r
 
 The phone can be locked, offline, in another app, or have the Debug app closed when you request an edit. The Mac queues compatible work. Return to the matching Debug app when ready; no particular screen needs to be open. iOS must allow the app to run in the foreground. The Mac must be awake and the helper running. A queued edit is not yet a completed reload.
 
-The original clockwise glow starts after the phone confirms the patch. The updated screen appears when the ripple finishes. Swift Sim 0.6.19 uses engine 0.5.14, which reconnects after unlock or network changes. Existing SwiftSimLive 0.6.18 builds can reconnect after updating Swift Sim on the Mac. Check [Companion availability](TESTFLIGHT.md#availability).
+The original clockwise glow starts after the phone confirms the patch. The updated screen appears when the glow meets at the top and triggers the ripple. Swift Sim 0.6.19 uses engine 0.5.14, which reconnects after unlock or network changes. Existing SwiftSimLive 0.6.18 builds can reconnect after updating Swift Sim on the Mac. Check [Companion availability](TESTFLIGHT.md#availability).
 
 ## What can reload
 

@@ -9,6 +9,7 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 - Restore connections from iPhone Debug builds with frame timing enabled.
   Existing SwiftSimLive 0.6.18 builds reconnect after the Mac engine updates.
 - Let updated Debug builds receive frame-timing commands and record a scroll trace.
+- Restore the 1.4-second glow sweep and reveal updates when the ripple starts.
 - Show the active app and lease deadline while a test owns the iPhone. Agents
   can queue the next request for a separate approval.
 - Release the lease when the runner stops. The updated optional runner stops

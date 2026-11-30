@@ -52,10 +52,10 @@ func preparationAndApplicationConsumeNoneOfTheOriginalSweep() {
     let refreshed = state(.refreshed)
     var sample = timeline.sampled(at: 120, ready: true, state: refreshed)
     #expect(sample.frame.reveal == 0 && sample.frame.waveProgress == nil)
-    for tick in 1...60 {
+    for tick in 1...84 {
         sample = sample.timeline.sampled(at: 120 + Double(tick) / 60, ready: true, state: refreshed)
-        #expect(abs(sample.frame.reveal - Double(tick) / 60) < 0.000001)
-        if tick < 60 { #expect(sample.frame.waveProgress == nil) }
+        #expect(abs(sample.frame.reveal - Double(tick) / 84) < 0.000001)
+        if tick < 84 { #expect(sample.frame.waveProgress == nil) }
     }
     #expect(sample.frame.waveProgress == 0)
 }
@@ -90,7 +90,7 @@ func unavailableDrawablesCannotConsumeTheSweepOrReachTheTerminalFrame() {
     for tick in 1...1_800 { timeline = timeline.paused(at: Double(tick) / 60) }
     #expect(timeline.elapsed == 0)
     let recovered = timeline.sampled(at: 30 + 1.0 / 60, ready: true, state: confirmed)
-    #expect(abs(recovered.frame.reveal - 1.0 / 60) < 0.000001)
+    #expect(abs(recovered.frame.reveal - 1.0 / 84) < 0.000001)
     #expect(recovered.frame.waveProgress == nil && !recovered.frame.finished)
 }
 
@@ -213,7 +213,7 @@ func pacingOnlyConfirmsAfterTheObserverAdmitsTheNativeReceipt() throws {
 
 @MainActor
 @Test
-func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws {
+func aFastApplyRevealsTheCapturedScreenAtFirstRippleFrame() throws {
     let center = NotificationCenter()
     var contentHasChanged = false
     var holdingOldScreen = false
@@ -248,12 +248,20 @@ func aFastApplyCapturesTheOldScreenAndHoldsItThroughTheFinalRippleFrame() throws
         let sample = timeline.sampled(at: Double(tick) / 60, ready: true,
             state: state)
         timeline = sample.timeline
-        sawWave = sawWave || sample.frame.waveProgress != nil
-        #expect(observer.hasHeldFrame && holdingOldScreen)
-        if sample.frame.finished {
-            observer.finishPresentation(requestID: UUID().uuidString, sequence: state.sequence)
-            observer.finishPresentation(requestID: id, sequence: state.sequence - 1)
+        if !sawWave, sample.frame.waveProgress != nil {
+            #expect(sample.frame.waveProgress == 0)
+            #expect(tick >= 84)
+            observer.revealAtContact(requestID: UUID().uuidString, sequence: state.sequence)
+            observer.revealAtContact(requestID: id, sequence: state.sequence - 1)
             #expect(holdingOldScreen, "An old renderer callback cannot uncover the app")
+            observer.revealAtContact(requestID: id, sequence: state.sequence)
+            #expect(!observer.hasHeldFrame && !holdingOldScreen)
+            #expect(observer.presentation?.requestID == id, "The ripple persists after the cover is removed")
+            sawWave = true
+        } else {
+            #expect(holdingOldScreen == !sawWave)
+        }
+        if sample.frame.finished {
             observer.finishPresentation(requestID: id, sequence: state.sequence)
             break
         }
