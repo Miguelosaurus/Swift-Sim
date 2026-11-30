@@ -239,6 +239,38 @@ function validateResponse(response, expected) {
   return response.data;
 }
 
+// Read-only timing transport for the optional app-control recorder. The
+// engine verifies the live TCP peer as well as the exact Debug build and process.
+export async function openFrameTimingChannel({ app, peer, project, workspace, scheme, cwd = process.cwd(),
+  capturePath = join(homedir(), ".swift-sim/live/compilations.json"), control,
+}) {
+  const capture = readCapture(capturePath);
+  const selected = project || workspace;
+  const binding = capture.binding;
+  const expected = normalizedLiveBinaryIdentity(capture.binaryIdentity);
+  if (expected?.bundle_id !== app || (scheme && scheme !== binding.scheme)
+    || (selected ? canonicalProjectPath(selected) !== canonicalProjectPath(binding.projectPath)
+      : !cwdMatchesProject(binding, cwd))) throw failure("APP_CONTEXT_SCOPE_REQUIRED");
+  const { queuedLiveEngineControl } = control ? {} : await import("./liveReload.js");
+  const request = control || queuedLiveEngineControl;
+  const selector = { bundle_id: app, executable_uuid: expected.executable_uuid,
+    debug_dylib_uuid: expected.debug_dylib_uuid, peer_address: peer };
+  const data = validateResponse(await request({ action: "developer_context", ...selector }, { timeoutMs: 3000 }), expected);
+  const identity = data.identity;
+  if (!data.capabilities?.includes("developer-frame-timing-v1") || !identity.is_active || !identity.root_ready
+    || !UUID.test(identity.process_nonce) || !UUID.test(identity.connection_nonce)) throw failure("APP_CONTEXT_UPDATE_REQUIRED");
+  return async (tool, value) => {
+    const operation = randomUUID();
+    const reply = validateResponse(await request({ action: "developer_tool", ...selector,
+      process_nonce: identity.process_nonce, connection_nonce: identity.connection_nonce, operation_id: operation, tool, value,
+    }, { timeoutMs: 4000 }), expected);
+    if (reply.operation_id !== operation || reply.identity.process_nonce !== identity.process_nonce
+      || reply.identity.connection_nonce !== identity.connection_nonce || reply.identity.root_revision !== identity.root_revision
+      || reply.result?.success !== true) throw failure("APP_CONTEXT_TOOL_UNCONFIRMED");
+    return reply.result;
+  };
+}
+
 function readCapture(path) {
   assertPrivateParents(dirname(path));
   let stat;

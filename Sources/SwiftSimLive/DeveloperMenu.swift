@@ -345,7 +345,11 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
         }
         remoteOperation = id
         defer { remoteOperation = nil }
-        if tool == "inspect" {
+        if tool == "frame-timing-arm" || tool == "frame-timing-read" {
+            let result = SwiftSimFrameRecorder.shared.command(tool, value: info["value"] as? String,
+                window: window, connection: expectedNonce, revision: expectedRevision)
+            _ = InjectionCompleteDeveloperTool(id, result)
+        } else if tool == "inspect" {
             guard sheet == nil else {
                 _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_INSPECTION_UNAVAILABLE"])
                 return

@@ -79,6 +79,28 @@ session. A successful launch callback is only a handoff hint; the Mac connection
 must be verified separately. A failed connection alone does not identify a
 missing developer image or justify reinstalling the runner.
 
+### Measure a scroll
+
+For a foreground Debug app with frame-timing support, approve a testing request
+and obtain a fresh observation. From the matching app's project, run:
+
+```sh
+swift-sim app-control record --session <id> --observation <id> --direction down \
+  --trigger next-input --duration 3 --output "$PWD/scroll-frame-times.json" --frame-times
+```
+
+The command warms the app's display link, sends one scroll, and records the
+first touch and every callback over the requested 1–8 second window. It reports
+long callback counts, the worst intervals, and estimated missed callbacks. The
+private JSON file contains each callback timestamp and its expected interval.
+These timings describe main-run-loop display-link delivery. GPU and compositor
+frame presentation require a platform trace.
+
+The exact Debug build must connect to the private engine directly from the same
+Tailnet address as the approved runner. If the connection or approval changes,
+the command discards the capture. It makes no recording when ordinary input
+commands run and never replaces an existing output file.
+
 ## Agent workflow
 
 For an app already connected to Swift Sim, the agent can request availability:
@@ -186,8 +208,8 @@ a private file containing a JSON string, avoiding text in process arguments.
   `close`, even after an error or expiry. Close uses the supported runner stop
   command and releases ownership only after the listening port refuses a new
   connection. An offline phone is not proof of shutdown.
-- Every Mac command exits. No watcher, recorder, streaming UI, server, login item,
-  background timer, hot reload hook, or notification hook is added.
+- Every Mac command exits. The optional frame-timing capture stops automatically
+  and returns only local timing data.
 
 Fresh phone-initiated startup and native input were previously qualified on
 cellular over Tailscale. Silent Mac-initiated launch is not supported. A phone

@@ -19,6 +19,7 @@ swift-sim app-control tap --session <id> --text <label> [--type <element-type>]
 swift-sim app-control tap --session <id> --observation <id> --x <points> --y <points>
 swift-sim app-control type --session <id> --observation <id> --text <text> [--clear] [--submit]
 swift-sim app-control scroll --session <id> --observation <id> --direction down|up|left|right
+swift-sim app-control record --session <id> --observation <id> --direction <direction> --trigger next-input --duration <1–8> --output <absolute-path> --frame-times
 swift-sim app-control screenshot --session <id>
 swift-sim app-control close --session <id>
 
@@ -30,7 +31,7 @@ Unconfirmed settling calls for another observation, never an automatic input ret
 A developer image must be available;
 silent remote launch and post-reboot cellular preparation are not promised.
 Only test while the user has made the phone available. Always close the session.
-Installation is explicit. No daemon, recording, cloud service, or hot reload hook.
+Installation is explicit. Frame timing is opt-in and local. No daemon or cloud service.
 `;
 
 export async function runAppControlCli(
@@ -45,6 +46,23 @@ export async function runAppControlCli(
   if (!args.length || ["help", "--help", "-h"].includes(args[0])) {
     write(HELP);
     return 0;
+  }
+  if (!internalWorker && args[0] === "record") {
+    const { recordAppControlFrames } = await import("../optional/app-control/frameTiming.js");
+    const result = await recordAppControlFrames(args.slice(1), {
+      worker: async (workerArgs) => {
+        let response;
+        await runAppControlCli(workerArgs, { run, stateRoot, internalWorker: true, write: (line) => { response = JSON.parse(line); } });
+        return response;
+      },
+    });
+    write(JSON.stringify(result));
+    return result.outcome === "recorded" ? 0 : 1;
+  }
+  if (!internalWorker && args[0] === "record-scope") {
+    write(JSON.stringify({ schemaVersion: 1, outcome: "needs-user-action", code: "APP_CONTROL_INVALID_OPTIONS",
+      guidance: "Use app-control record to measure an approved test." }));
+    return 1;
   }
   const worker = join(
     dirname(fileURLToPath(import.meta.url)),
