@@ -4,6 +4,12 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.18 - 2026-11-30
+
+- Measure display-link timing around an approved app-control scroll. The private
+  trace records each callback and reports long intervals and estimated missed
+  callbacks without requiring an Instruments connection.
+
 ## 0.6.17 - 2026-11-29
 
 - Restore the original clockwise glow and refracting hot reload ripple.

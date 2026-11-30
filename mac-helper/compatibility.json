@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.6.17",
+  "version": "0.6.18",
   "helper": {
     "protocol": 1,
     "capabilities": [
@@ -12,18 +12,18 @@
     ]
   },
   "engine": {
-    "version": "0.5.12",
-    "sourceRevision": "6a4660193926d341a7f2cb8e48cb7e76c4608d6b",
-    "sha256": "97761cf54aefe422c60b670f8ddc3516ea530444675e34a5640feb2b97138319",
-    "url": "https://github.com/Miguelosaurus/InjectionNext/releases/download/swift-sim-engine-0.5.12/swift-sim-engine-0.5.12-arm64-signed.zip",
+    "version": "0.5.13",
+    "sourceRevision": "238770dd5db2d26e7a8853b699c22d414f24e2d0",
+    "sha256": "e98dc072d490d7e307b4159698bce72ce3f2154fa6965992963c21c266612c92",
+    "url": "https://github.com/Miguelosaurus/InjectionNext/releases/download/swift-sim-engine-0.5.13/swift-sim-engine-0.5.13-arm64-signed.zip",
     "maxArchiveBytes": 134217728,
     "bundleIdentifier": "com.johnholdsworth.InjectionNext",
     "executable": "InjectionNext"
   },
   "sdk": {
-    "version": "0.6.17",
-    "enginePackageVersion": "0.5.12",
-    "engineRevision": "6a4660193926d341a7f2cb8e48cb7e76c4608d6b",
+    "version": "0.6.18",
+    "enginePackageVersion": "0.5.13",
+    "engineRevision": "238770dd5db2d26e7a8853b699c22d414f24e2d0",
     "capabilities": [
       "prepared-delivery-v1",
       "receipt-v1",
@@ -33,6 +33,6 @@
     ]
   },
   "agents": {
-    "version": "0.6.17"
+    "version": "0.6.18"
   }
 }

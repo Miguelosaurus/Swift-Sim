@@ -99,10 +99,12 @@ final class SwiftSimFrameRecorder: NSObject {
                 return
             }
             let budget = link.targetTimestamp - link.timestamp
-            if budget.isFinite, budget > 0 {
-                let us: (Double) -> Int = { Int(($0 * 1_000_000).rounded()) }
-                capture.rows.append([us(now - start), us(now - previous), us(budget)])
+            guard budget.isFinite, budget > 0 else {
+                finish("interrupted")
+                return
             }
+            let us: (Double) -> Int = { Int(($0 * 1_000_000).rounded()) }
+            capture.rows.append([us(now - start), us(now - previous), us(budget)])
             // Include the callback spanning the end of the requested window.
             if now >= start + capture.duration { finish("complete"); return }
         } else if now >= capture.armDeadline {
