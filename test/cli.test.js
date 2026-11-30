@@ -299,10 +299,12 @@ test("setup installs the bundled OpenCode skill", () => {
         SWIFT_SIM_MARKETPLACE_ROOT: new URL("../", import.meta.url).pathname,
       },
     });
+    assert.ifError(setup.error);
     assert.equal(setup.status, 0, setup.stderr);
     const report = JSON.parse(setup.stdout);
     assert.equal(report.deviceInstalls.agents.opencode.ready, true);
     assert.equal(report.actions.find((action) => action.id === "opencode")?.state, "configured");
+    assert.equal(report.actions.find((action) => action.id === "live-classifier")?.state, "needs-attention");
     assert.equal(
       readFileSync(join(directory, "skills", "remote-simulator-companion", ".swift-sim-version"), "utf8").trim(),
       packageJSON.version
