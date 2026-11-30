@@ -6,6 +6,8 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## 0.6.19 - 2026-11-30
 
+- Restore connections from iPhone Debug builds with frame timing enabled.
+  Existing SwiftSimLive 0.6.18 builds reconnect after the Mac engine updates.
 - Show the active app and lease deadline while a test owns the iPhone. Agents
   can queue the next request for a separate approval.
 - Release the lease when the runner stops. The updated optional runner stops
