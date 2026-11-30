@@ -9,7 +9,9 @@ struct AppTestingView: View {
     @EnvironmentObject private var sessionStore: SessionStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var presentationWindow: UIWindow?
     @State private var pending: AppTestingHandoff?
+    @State private var launchAwaitingAuthentication: AppTestingHandoff?
     @State private var authenticatedLaunch: AppTestingHandoff?
     @State private var launching = false
     @State private var approvalStage: ActivityCenter.TestingApprovalStage?
@@ -18,9 +20,12 @@ struct AppTestingView: View {
     @State private var problem: SupportIssue?
     @State private var returned = false
     @State private var request: AppTestingRequest?
+    @State private var busy: AppTestingBusy?
+    @State private var nextRequest: AppTestingRequest?
     @State private var requestMacID: String?
     @State private var approvalToRetry: AppTestingHandoff?
     @State private var restoredApproval: AppTestingHandoff?
+    @State private var restoredLaunchAttempt: UUID?
     @State private var approved = false
     @State private var checkingRequest = true
     @State private var requestLoadFailed = false
@@ -29,6 +34,11 @@ struct AppTestingView: View {
     @AppStorage("appTesting.durationMinutes") private var selectedMinutes = 10
 
     private var sessionMinutes: Int { approved ? (request?.minutes ?? 10) : selectedMinutes }
+    private var canInteract: Bool {
+        scenePhase == .active && UIApplication.shared.applicationState == .active
+            && presentationWindow?.windowScene?.activationState == .foregroundActive
+            && presentationWindow?.isKeyWindow == true
+    }
 
     private var actionTitle: String {
         if checkingRequest { return "Checking…" }
@@ -42,6 +52,7 @@ struct AppTestingView: View {
         if approved { return "Stop testing" }
         if requestLoadFailed || approvalToRetry != nil { return "Retry" }
         if requestEnded { return "Test ended" }
+        if busy != nil || request?.state == "waiting" { return "Waiting for the active test" }
         if let request { return request.canAllow ? "Allow testing" : "Test ended" }
         return "Open testing app"
     }
@@ -58,6 +69,7 @@ struct AppTestingView: View {
                     }.padding(20)
                 }
             }
+            .background(AppTestingPresentationProbe(window: $presentationWindow))
             .navigationTitle("Test with agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(approved ? "Close" : "Done") { dismiss() } } }
@@ -75,6 +87,8 @@ struct AppTestingView: View {
                     guard !Task.isCancelled else { return }
                     request = result.request
                     requestMacID = result.macID
+                    busy = result.busy
+                    nextRequest = result.next
                     approved = request?.isApproved == true
                 } catch {
                     requestLoadFailed = true
@@ -83,20 +97,26 @@ struct AppTestingView: View {
                 }
                 checkingRequest = false
                 requestEnded = target != nil && request == nil
+                if request?.finishedTesting == true {
+                    if saved?.approval?.id == request?.id { clearHandoff() }
+                    requestEnded = true
+                    message = "Testing finished."
+                    return
+                }
                 if let saved, saved.matches(app: appBundleID, macID: requestMacID),
                    request?.id == saved.approval?.id, !approved {
                     if saved.runnerReturnedAt != nil {
                         approvalToRetry = saved
                         restoredApproval = saved
-                        resumeApprovalWhenActive()
+                        advanceApproval()
                         return
                     }
                     pending = saved
+                    restoredLaunchAttempt = saved.attempt
                     launching = true
                     message = "Follow any prompts in the testing app to continue."
                 }
-                if consumeReturn() { return }
-                autoStart()
+                advanceApproval()
                 if requestEnded { showProblem("This test has ended", message: "Ask your agent for a new request.") }
             }
             .task(id: pending?.attempt) {
@@ -106,32 +126,48 @@ struct AppTestingView: View {
                 clearHandoff()
                 showProblem("Testing hasn't opened", message: "Check the iPhone approval prompts before trying again.")
             }
-            .task(id: approved && scenePhase == .active ? request?.id : nil) {
-                await monitorApprovedRequest()
+            .task(id: monitoredRequest) {
+                await monitorTesting()
             }
-            .onChange(of: sessionStore.appTestingReturnURL) { _, _ in consumeReturn() }
-            .onChange(of: sessionStore.appTestingAutoAllowRequestID) { _, _ in autoStart() }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    launchWhenActive()
-                    if !resumeApprovalWhenActive(), !consumeReturn() { autoStart() }
-                }
-            }
+            .onChange(of: sessionStore.appTestingReturnURL) { _, _ in advanceApproval() }
+            .onChange(of: sessionStore.appTestingAutoAllowRequestID) { _, _ in advanceApproval() }
+            .onChange(of: scenePhase) { _, _ in advanceApproval() }
+            .onChange(of: presentationWindow) { _, _ in advanceApproval() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in advanceApproval() }
+            .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { _ in advanceApproval() }
             .onDisappear { approvalTask?.cancel() }
         }
     }
 
-    private func monitorApprovedRequest() async {
-        guard approved, scenePhase == .active, let item = request, let macID = requestMacID else { return }
+    private func advanceApproval() {
+        guard canInteract else { return }
+        if launchAwaitingAuthentication != nil { authenticateWhenActive(); return }
+        if authenticatedLaunch != nil { launchWhenActive(); return }
+        if !resumeApprovalWhenActive(), !consumeReturn() { autoStart() }
+    }
+
+    private var monitoredRequest: String? {
+        guard scenePhase == .active, approved || busy != nil || request?.state == "waiting" else { return nil }
+        return request?.id ?? appBundleID ?? "testing"
+    }
+
+    private func monitorTesting() async {
+        guard monitoredRequest != nil, let macID = requestMacID else { return }
         while !Task.isCancelled {
-            if !launching, let result = try? await sessionStore.activity.testingRequest(id: item.id, app: item.app, expectedMacID: macID) {
-                guard !Task.isCancelled, !launching, request?.id == item.id else { return }
-                request = result.request
-                if result.request?.isApproved != true {
+            let item = request
+            if !launching, let result = try? await sessionStore.activity.testingRequest(
+                id: item?.id, app: item?.app ?? appBundleID, expectedMacID: macID
+            ) {
+                guard !Task.isCancelled, !launching, request?.id == item?.id else { return }
+                busy = result.busy
+                nextRequest = result.next
+                let finished = result.request?.finishedTesting == true
+                if !approved || result.request != nil { request = result.request }
+                if approved && result.request?.isApproved != true && (finished || busy == nil) {
                     approved = false
                     requestEnded = true
                     problem = nil
-                    message = "Test ended."
+                    message = finished ? "Testing finished." : "Test ended."
                     return
                 }
             }
@@ -188,9 +224,22 @@ struct AppTestingView: View {
             }
             .buttonStyle(.plain)
             .cardSurface(cornerRadius: 16, tint: (approved ? Color.red : Color.blue).opacity(0.16), interactive: !launching)
-            .disabled(checkingRequest || launching || requestEnded ||
+            .disabled(!canInteract || checkingRequest || launching || requestEnded ||
+                      (!approved && busy != nil) ||
                       (request != nil && !approved && !requestLoadFailed && approvalToRetry == nil && request?.canAllow != true))
             if let problem { SupportIssueView(issue: problem) }
+            if let nextRequest, let requestMacID {
+                Button("Review test for \(nextRequest.name)") {
+                    if let target = AppTestingPushTarget(userInfo: ["appTestingRequestId": nextRequest.id, "macID": requestMacID]) {
+                        Task { await sessionStore.openTestingNotification(target) }
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+            if !approved, let busy {
+                Label(busy.title, systemImage: "clock")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if let message {
                 Label(message, systemImage: returned ? "checkmark.circle" : "info.circle")
                     .font(.subheadline)
@@ -219,14 +268,14 @@ struct AppTestingView: View {
     }
 
     private func autoStart() {
-        guard scenePhase == .active, !checkingRequest, !launching, !approved, !requestLoadFailed,
+        guard canInteract, !checkingRequest, !launching, !approved, !requestLoadFailed, busy == nil,
               let request, request.canAllow, sessionStore.appTestingAutoAllowRequestID == request.id else { return }
         sessionStore.appTestingAutoAllowRequestID = nil
         start()
     }
 
     private func start() {
-        guard !checkingRequest, !launching, !requestEnded else { return }
+        guard canInteract, !checkingRequest, !launching, !requestEnded, approved || busy == nil else { return }
         problem = nil
         message = nil
         if requestLoadFailed {
@@ -241,7 +290,8 @@ struct AppTestingView: View {
                     try await sessionStore.activity.cancelTesting(request, macID: requestMacID)
                     approved = false
                     self.request = nil
-                    message = "Test ended."
+                    busy = nil
+                    message = "Testing finished."
                 } catch {
                     showProblem("Stop isn't confirmed", message: "Testing may still be running. Tap Stop Server in the testing app's notification.", diagnostic: error.localizedDescription)
                 }
@@ -266,25 +316,37 @@ struct AppTestingView: View {
         guard intent != nil else { openRunner(launch); return }
         launching = true
         approvalStage = .authenticating
+        launchAwaitingAuthentication = launch
+        authenticateWhenActive()
+    }
+
+    private func authenticateWhenActive() {
+        guard canInteract, approvalTask == nil, let launch = launchAwaitingAuthentication else { return }
         approvalTask = Task {
             defer {
                 approvalTask = nil
-                approvalStage = nil
-                if !Task.isCancelled { consumeReturn() }
+                if launchAwaitingAuthentication == nil { approvalStage = nil }
+                if !Task.isCancelled { advanceApproval() }
             }
             do {
-                try await sessionStore.activity.authorizeTestingHandoff(launch) {
+                try await sessionStore.activity.authorizeTestingHandoff(launch, isPresented: { canInteract }) {
+                    launchAwaitingAuthentication = nil
                     authenticatedLaunch = launch
-                    launchWhenActive()
                 }
+            } catch ActivityCenter.TestingApprovalError.presentationInactive {
+                // Keep the original tap while UIKit finishes activating the window.
+                return
             } catch ActivityCenter.TestingApprovalError.authenticationFailed {
+                launchAwaitingAuthentication = nil
                 launching = false
                 showProblem("Testing approval requires device authentication", message: "Confirm in Swift Sim before the testing app opens.")
             } catch ActivityCenter.TestingApprovalError.expired {
+                launchAwaitingAuthentication = nil
                 launching = false
                 requestEnded = true
                 showProblem("This test has ended", message: "Ask your agent for a new request.")
             } catch {
+                launchAwaitingAuthentication = nil
                 launching = false
                 if !Task.isCancelled {
                     showProblem("Approval isn't confirmed", message: "Check your Mac connection, then try again.", diagnostic: error.localizedDescription)
@@ -294,10 +356,10 @@ struct AppTestingView: View {
     }
 
     private func launchWhenActive() {
-        guard scenePhase == .active, let handoff = authenticatedLaunch else { return }
+        guard canInteract, let handoff = authenticatedLaunch else { return }
         authenticatedLaunch = nil
         guard request?.id == handoff.approval?.id,
-              sessionStore.activity.canLaunchTestingHandoff(handoff) else {
+              sessionStore.activity.claimTestingHandoff(handoff) else {
             launching = false
             showProblem("Approval isn't confirmed", message: "Check the pending request and try again.")
             return
@@ -307,7 +369,7 @@ struct AppTestingView: View {
 
     @discardableResult
     private func resumeApprovalWhenActive() -> Bool {
-        guard scenePhase == .active, let handoff = restoredApproval, !launching, approvalTask == nil else { return false }
+        guard canInteract, let handoff = restoredApproval, !launching, approvalTask == nil else { return false }
         restoredApproval = nil
         sendApproval(handoff, retry: true)
         return true
@@ -328,6 +390,7 @@ struct AppTestingView: View {
 
     private func clearHandoff() {
         pending = nil
+        restoredLaunchAttempt = nil
         launching = false
         UserDefaults.standard.removeObject(forKey: AppTestingHandoff.storageKey)
     }
@@ -343,17 +406,17 @@ struct AppTestingView: View {
 
     @discardableResult
     private func consumeReturn() -> Bool {
-        guard scenePhase == .active, !checkingRequest, !requestLoadFailed, !approved, approvalTask == nil,
-              let url = sessionStore.appTestingReturnURL else { return false }
+        guard canInteract, !checkingRequest, !requestLoadFailed, !approved, approvalTask == nil,
+              let url = sessionStore.appTestingReturnURL, var handoff = pending else { return false }
         sessionStore.appTestingReturnURL = nil
-        guard var handoff = pending, let receipt = handoff.acceptReturn(from: url) else { return false }
+        guard let receipt = handoff.acceptReturn(from: url) else { return false }
         returned = receipt == .returned
         if returned, let approval = handoff.approval {
             guard request?.id == approval.id, request?.canAllow == true else { return false }
             pending = nil
             saveHandoff(handoff)
             request = approval
-            sendApproval(handoff)
+            sendApproval(handoff, retry: restoredLaunchAttempt == handoff.attempt)
             return true
         }
         clearHandoff()
@@ -385,9 +448,11 @@ struct AppTestingView: View {
                 approvalStage = nil
                 launching = false
                 approvalTask = nil
+                if !Task.isCancelled, restoredApproval != nil { advanceApproval() }
             }
             do {
-                let result = try await sessionStore.activity.approveTesting(item, macID: handoff.macID, retry: retry, handoff: handoff) {
+                let result = try await sessionStore.activity.approveTesting(item, macID: handoff.macID, retry: retry,
+                    handoff: handoff, isPresented: { canInteract }) {
                     approvalStage = $0
                 }
                 approved = true
@@ -397,6 +462,10 @@ struct AppTestingView: View {
                 message = "Approved testing for \(result.name) for \(result.minutes ?? 10) minutes."
             } catch ActivityCenter.TestingApprovalError.authenticationFailed {
                 showProblem("Testing approval requires device authentication", message: "Tap Retry and confirm with Face ID, Touch ID or your device passcode.")
+            } catch ActivityCenter.TestingApprovalError.handoffAuthorizationLost {
+                showProblem("Testing approval was interrupted", message: "Tap Retry to authenticate in Swift Sim and finish this request.")
+            } catch ActivityCenter.TestingApprovalError.presentationInactive {
+                restoredApproval = handoff
             } catch ActivityCenter.TestingApprovalError.expired {
                 approvalToRetry = nil
                 requestEnded = true
@@ -405,6 +474,34 @@ struct AppTestingView: View {
             } catch {
                 showProblem("Approval isn't confirmed", message: "Reconnect your Mac, then tap Retry to check. Testing may already have started.", diagnostic: error.localizedDescription)
             }
+        }
+    }
+}
+
+private struct AppTestingPresentationProbe: UIViewControllerRepresentable {
+    @Binding var window: UIWindow?
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        updateUIViewController(controller, context: context)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onPresentationChange = { window = $0 }
+    }
+
+    final class Controller: UIViewController {
+        var onPresentationChange: (UIWindow?) -> Void = { _ in }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onPresentationChange(view.window)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onPresentationChange(nil)
         }
     }
 }

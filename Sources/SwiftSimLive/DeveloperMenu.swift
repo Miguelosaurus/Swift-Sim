@@ -318,7 +318,7 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
 
     private func performRemoteTool(_ info: [AnyHashable: Any]?) {
         guard let info, let id = info["operation_id"] as? String, UUID(uuidString: id) != nil,
-              let tool = info["tool"] as? String, ["appearance", "text-size", "layout-direction", "refresh", "inspect"].contains(tool) else { return }
+              let name = info["tool"] as? String, let tool = SwiftSimRemoteDeveloperTool(rawValue: name) else { return }
         // Ignore broadcasts owned by another coordinator; its negative reply
         // must not race the selected scene's actual result.
         guard let window, let target = info["target_scene"] as? String,
@@ -345,11 +345,13 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
         }
         remoteOperation = id
         defer { remoteOperation = nil }
-        if tool == "frame-timing-arm" || tool == "frame-timing-read" {
+        switch tool {
+        case .frameTimingArm, .frameTimingRead:
             let result = SwiftSimFrameRecorder.shared.command(tool, value: info["value"] as? String,
                 window: window, connection: expectedNonce, revision: expectedRevision)
             _ = InjectionCompleteDeveloperTool(id, result)
-        } else if tool == "inspect" {
+            return
+        case .inspect:
             guard sheet == nil else {
                 _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_INSPECTION_UNAVAILABLE"])
                 return
@@ -376,11 +378,17 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
                     _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_INSPECTION_UNAVAILABLE"])
                     return
                 }
-                _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool, "inspection": data])
+                _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool.rawValue, "inspection": data])
             }
-        } else if inspector != nil {
+            return
+        case .appearance, .textSize, .layoutDirection, .refresh:
+            break
+        }
+        guard inspector == nil else {
             _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_BUSY"])
-        } else if tool == "appearance" {
+            return
+        }
+        if tool == .appearance {
             let mode: Appearance
             switch info["value"] as? String {
             case "app-default": mode = .appDefault
@@ -391,26 +399,26 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
                 return
             }
             appearance = mode
-            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool])
-        } else if tool == "text-size" || tool == "layout-direction" {
+            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool.rawValue])
+        } else if tool == .textSize || tool == .layoutDirection {
             guard #available(iOS 17.0, *), let value = info["value"] as? String else {
                 _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_TOOL_UNSUPPORTED"])
                 return
             }
-            if tool == "text-size", let mode = TextSize(rawValue: value) {
+            if tool == .textSize, let mode = TextSize(rawValue: value) {
                 textSize = mode
-            } else if tool == "layout-direction", let mode = LayoutDirection(rawValue: value) {
+            } else if tool == .layoutDirection, let mode = LayoutDirection(rawValue: value) {
                 layoutDirection = mode
             } else {
                 _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_TOOL_UNSUPPORTED"])
                 return
             }
-            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool])
-        } else if let refresh {
+            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool.rawValue])
+        } else if tool == .refresh, let refresh {
             // An explicit agent action requests only local presentation recreation.
             // It does not advance native revision or emit a replacement receipt.
             refresh()
-            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool, "presentation_only": true])
+            _ = InjectionCompleteDeveloperTool(id, ["success": true, "tool": tool.rawValue, "presentation_only": true])
         } else {
             _ = InjectionCompleteDeveloperTool(id, ["success": false, "error": "DEVELOPER_TOOL_UNAVAILABLE"])
         }

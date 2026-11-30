@@ -752,11 +752,7 @@ private struct ManagedAppDetailView: View {
 
     private var agentTestingButton: some View {
         Button {
-            sessionStore.appTestingAppName = app.displayName.swiftSimDisplayName
-            sessionStore.appTestingBundleID = app.bundleIdentifier
-            sessionStore.appTestingTarget = nil
-            sessionStore.appTestingAutoAllowRequestID = nil
-            sessionStore.isAppTestingPresented = true
+            sessionStore.showTesting(for: app.bundleIdentifier, named: app.displayName.swiftSimDisplayName)
         } label: {
             Label("Test", systemImage: "play.fill")
                 .font(.subheadline.weight(.semibold))

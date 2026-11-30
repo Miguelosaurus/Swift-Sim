@@ -9,7 +9,7 @@ swift-sim app-control configure --host <ip> --key-file <private-store> --device-
 swift-sim app-control setup --device <paired-device> --team-id <development-team> [--profile <file>] [--bundle-id <existing-runner-id>]
 swift-sim app-control status
 swift-sim app-control check
-swift-sim app-control request --app <bundle-id>
+swift-sim app-control request --app <bundle-id> [--queue]
 swift-sim app-control status --request <request-id>
 swift-sim app-control open --app <bundle-id> --request <request-id>
 swift-sim app-control cancel-request --request <request-id>
@@ -26,6 +26,7 @@ swift-sim app-control close --session <id>
 Open App Testing in Swift Sim to begin (swift-sim://app-testing).
 Choose 5, 10, 30 or 60 minutes on the phone. Approval and reconnects do not renew it.
 Check authenticates readiness without opening an app, reading its UI or authorizing input.
+A queued request still needs owner approval once the active test stops.
 Open and input results include settling.status: settled, unconfirmed or unavailable.
 Unconfirmed settling calls for another observation, never an automatic input retry.
 A developer image must be available;

@@ -7,25 +7,24 @@ import Testing
 
 // Synthetic phone screen and fixed ticks of the fast-receipt path from v0.6.13.
 private enum OriginalReloadFrames {
-    static let times: [Double] = [0.25, 0.75, 1.1, 1.5, 2.0, 2.75]
+    static let times: [Double] = [0.25, 0.75, 1.3, 1.5, 1.9, 2.4, 3.15]
     static let size = CGSize(width: 402, height: 874)
     static let rows = 192
     static let columns = 88
 
     enum Failure: Error { case unavailable }
 
-    // The v0.6.13 fast-receipt path: proof at time zero, one-second sweep,
-    // then a 2.1-second wave using the pre-edit capture. Keep these inputs
-    // independent of the production timeline and uniform setup.
+    // The v0.6.13 shader with the earlier 1.4-second sweep floor and the same
+    // 2.1-second wave. Keep the reference independent of the production clock.
     static func referenceUniforms(at time: Double) -> [SIMD4<Float>] {
         let elapsed = Float(time)
-        let waveTime = time >= 1 ? Float(time - 1) : -1
+        let waveTime = time >= 1.4 ? Float(time - 1.4) : -1
         let aura = waveTime >= 0 ? Float(1) : min(1, Float(time / 0.2))
         var values: [SIMD4<Float>] = [
             SIMD4(402, 874, 55, elapsed),
             SIMD4(aura, waveTime, 2.1, 0),
             SIMD4(38, 18, 3.2, 2),
-            SIMD4(min(1, elapsed), 56, 0, 0)
+            SIMD4(min(1, Float(time / 1.4)), 56, 0, 0)
         ]
         let burst = exp(-elapsed * 1.6)
         for index in 0..<11 {

@@ -2,13 +2,13 @@
 +++ b/iCTRLUITests/iCTRLUITests.swift
 @@ -360,0 +361 @@
 +        SwiftSimTestingLifetime.shared.end()
-@@ -371,0 +373,7 @@
-+
+@@ -372,0 +374,7 @@
 +        SwiftSimTestingLifetime.shared.arm {
 +            // Exit off the UI queue: a stalled accessibility call or a lost Mac
 +            // connection must not keep testing alive past the phone deadline.
 +            _exit(0)
 +        }
++
 +
 @@ -689,0 +698,8 @@
 +        }
@@ -20,20 +20,25 @@
 +           let minutes = Int(raw) {
 +            SwiftSimTestingLifetime.shared.select(minutes: minutes)
 @@ -1216,0 +1233 @@
-+            guard SwiftSimTestingLifetime.shared.secondsRemaining > 0 else { _exit(0) }
++            guard SwiftSimTestingLifetime.shared.beginActivity() else { _exit(0) }
+@@ -1285,0 +1303 @@
++                    guard SwiftSimTestingLifetime.shared.beginActivity(method) else { _exit(0) }
 --- a/iCTRLUITests/ActionHandler.swift
 +++ b/iCTRLUITests/ActionHandler.swift
-@@ -1377,0 +1378,5 @@
+@@ -1377,0 +1378,7 @@
 +            "swift_sim_lifetime": .object([
 +                "maximum_seconds": .int(Int(SwiftSimTestingLifetime.maximumSeconds)),
 +                "duration_seconds": .int(Int(SwiftSimTestingLifetime.shared.durationSeconds)),
 +                "seconds_remaining": .double(SwiftSimTestingLifetime.shared.secondsRemaining),
++                "idle_timeout_seconds": .int(Int(SwiftSimTestingLifetime.idleTimeoutSeconds)),
++                "idle_seconds_remaining": .double(SwiftSimTestingLifetime.shared.idleSecondsRemaining),
 +            ]),
 --- a/iCTRLKit/RPCMethod.swift
 +++ b/iCTRLKit/RPCMethod.swift
 @@ -380 +380 @@
 -    static let serverVersion = "1.98.16"
-+    static let serverVersion = "1.98.16-swiftsim.2"
-@@ -399,0 +400,2 @@
++    static let serverVersion = "1.98.16-swiftsim.3"
+@@ -399,0 +400,3 @@
 +        "swift_sim_lifetime_v1",
 +        "swift_sim_duration_v1",
++        "swift_sim_idle_expiry_v1",

@@ -1,13 +1,13 @@
 {
-  "originHash" : "c8db318855cc292def0bc2f04e70f85151836643a05507e1d3589fccc0790870",
+  "originHash" : "dec947b19701ac627cef8c8a61fcb76c541990fcc672acf44ffaa47db83facab",
   "pins" : [
     {
       "identity" : "injectionnext",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Miguelosaurus/InjectionNext.git",
       "state" : {
-        "revision" : "238770dd5db2d26e7a8853b699c22d414f24e2d0",
-        "version" : "0.5.13"
+        "revision" : "cde81a2cb9b70a07fe4125358cabb369df525bef",
+        "version" : "0.5.14"
       }
     }
   ],

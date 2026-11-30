@@ -1,6 +1,16 @@
 #if DEBUG
 import Foundation
 
+enum SwiftSimRemoteDeveloperTool: String {
+    case appearance
+    case textSize = "text-size"
+    case layoutDirection = "layout-direction"
+    case refresh
+    case inspect
+    case frameTimingArm = "frame-timing-arm"
+    case frameTimingRead = "frame-timing-read"
+}
+
 /// Presentation identity is deliberately separate from native replacement proof.
 struct SwiftSimRootIdentity: Hashable {
     let nativeRevision: Int

@@ -295,17 +295,20 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     private var preEditImage: CGImage?
     private var timeline = SwiftSimReloadVisualTimeline()
     private var reportedApplySequence: Int?
+    private var awaitingContact = false, showedContact = false
     private var ready = false, done = false, running = false
     private var drawableID = 0
     private var inFlightID: Int?
     private var misses = 0
     private var uniforms = [SIMD4<Float>](repeating: .zero, count: 15)
+    private let contact: @Sendable () -> Void
     private let finished: @Sendable () -> Void
     private let unavailable: @Sendable () -> Void
 
-    init(layer: CAMetalLayer, finished: @escaping @Sendable () -> Void,
+    init(layer: CAMetalLayer, contact: @escaping @Sendable () -> Void,
+         finished: @escaping @Sendable () -> Void,
          unavailable: @escaping @Sendable () -> Void) {
-        metalLayer = layer; self.finished = finished; self.unavailable = unavailable
+        metalLayer = layer; self.contact = contact; self.finished = finished; self.unavailable = unavailable
     }
 
     func configure(resources: SwiftSimReloadGPUResources, queue: MTLCommandQueue, empty: MTLTexture) {
@@ -353,9 +356,16 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
     /// The render thread exits on its next display-link tick.
     func stop() { lock.withLock { running = false; input = nil } }
 
+    func resumeAfterContact() {
+        lock.withLock {
+            timeline = timeline.paused(at: ProcessInfo.processInfo.systemUptime)
+            awaitingContact = false
+        }
+    }
+
     @objc private func tick(_: CADisplayLink) {
         lock.lock()
-        guard running, !done, inFlightID == nil, let input, input.active,
+        guard running, !done, !awaitingContact, inFlightID == nil, let input, input.active,
               size.width > 0, size.height > 0, let resources, let queue, let emptyTexture else { lock.unlock(); return }
         drawableID += 1
         let id = drawableID
@@ -365,6 +375,10 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
         let hasCapture = capture != nil
         let ready = self.ready
         let timeline = self.timeline
+        #if !targetEnvironment(simulator)
+        let applying = hasCapture && input.state.phase == .applying && reportedApplySequence != input.state.sequence
+        let showedContact = self.showedContact
+        #endif
         lock.unlock()
 
         guard let drawable = metalLayer.nextDrawable(), let command = queue.makeCommandBuffer() else {
@@ -390,20 +404,23 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
 
-        // Commit visual time only for a frame the display accepted. The
-        // simulator exposes only the command-completion equivalent.
+        // Ordinary frames free the render slot at GPU completion. Waiting
+        // for scanout on every frame can miss the next display-link tick.
+        // Boundaries which touch UIKit still require a presented drawable.
         #if targetEnvironment(simulator)
-        command.addCompletedHandler { [weak self] command in
-            self?.retire(id, sample: command.status == .completed ? sample : nil, input: input, hasCapture: hasCapture)
-        }
+        let needsPresentation = false
         #else
-        command.addCompletedHandler { [weak self] command in
-            if command.status != .completed { self?.retire(id, sample: nil, input: input, hasCapture: hasCapture) }
-        }
-        drawable.addPresentedHandler { [weak self] drawable in
-            self?.retire(id, sample: drawable.presentedTime > 0 ? sample : nil, input: input, hasCapture: hasCapture)
+        let needsPresentation = !ready || applying || (!showedContact && sample.frame.waveProgress != nil) || sample.frame.finished
+        if needsPresentation {
+            drawable.addPresentedHandler { [weak self] drawable in
+                self?.retire(id, sample: drawable.presentedTime > 0 ? sample : nil, input: input, hasCapture: hasCapture)
+            }
         }
         #endif
+        command.addCompletedHandler { [weak self] command in
+            if needsPresentation && command.status == .completed { return }
+            self?.retire(id, sample: command.status == .completed ? sample : nil, input: input, hasCapture: hasCapture)
+        }
         command.present(drawable)
         command.commit()
     }
@@ -429,12 +446,15 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
         let reportApply = hasCapture && input.state.phase == .applying
             && self.input?.state.sequence == sequence && reportedApplySequence != sequence
         if reportApply { reportedApplySequence = sequence }
+        let reportContact = !showedContact && sample.frame.waveProgress != nil
+        if reportContact { showedContact = true; awaitingContact = true }
         done = sample.frame.finished
         lock.unlock()
         if reportApply {
             NotificationCenter.default.post(name: Notification.Name("SWIFT_SIM_LIVE_APPLY_FRAME_PRESENTED"),
                 object: nil, userInfo: ["request_id": input.state.requestID, "patch_digest": input.state.patchDigest, "sequence": sequence])
         }
+        if reportContact { contact() }
         if sample.frame.finished { finished() }
     }
 }
@@ -443,6 +463,7 @@ final class SwiftSimReloadBackgroundRenderer: NSObject, @unchecked Sendable {
 final class SwiftSimReloadLayerView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     var unavailable: (() -> Void)?
+    var contact: (() -> Void)?
     var finished: (() -> Void)?
     private var renderer: SwiftSimReloadBackgroundRenderer!
     private var compilation: Task<Void, Never>?
@@ -456,6 +477,13 @@ final class SwiftSimReloadLayerView: UIView {
         metal.pixelFormat = .bgra8Unorm; metal.isOpaque = false; metal.framebufferOnly = true
         metal.maximumDrawableCount = 3
         renderer = SwiftSimReloadBackgroundRenderer(layer: metal,
+            contact: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.contact?()
+                    self.renderer.resumeAfterContact()
+                }
+            },
             finished: { [weak self] in Task { @MainActor in self?.finished?() } },
             unavailable: { [weak self] in Task { @MainActor in self?.unavailable?() } })
         compilation = Task { [weak self] in
@@ -492,14 +520,17 @@ final class SwiftSimReloadLayerView: UIView {
 struct SwiftSimReloadProceduralFeedback: UIViewRepresentable {
     let input: SwiftSimReloadRenderInput
     var onUnavailable: () -> Void
+    var onContact: () -> Void
     var onFinished: () -> Void
     func makeUIView(context: Context) -> SwiftSimReloadLayerView {
         let view = SwiftSimReloadLayerView()
         view.unavailable = onUnavailable
+        view.contact = onContact
         view.finished = onFinished
         return view
     }
     func updateUIView(_ view: SwiftSimReloadLayerView, context: Context) {
+        view.contact = onContact
         view.finished = onFinished
         view.update(input)
     }
@@ -509,6 +540,7 @@ struct SwiftSimReloadProceduralFeedback: UIViewRepresentable {
 struct SwiftSimReloadProceduralFeedback: NSViewRepresentable {
     let input: SwiftSimReloadRenderInput
     var onUnavailable: () -> Void
+    var onContact: () -> Void
     var onFinished: () -> Void
     func makeNSView(context: Context) -> SwiftSimReloadMetalView {
         let view = SwiftSimReloadMetalView()

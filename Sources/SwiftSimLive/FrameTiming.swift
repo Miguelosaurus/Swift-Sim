@@ -39,12 +39,12 @@ final class SwiftSimFrameRecorder: NSObject {
     private var touch: TouchObserver?
     private var deactivation: NSObjectProtocol?
 
-    func command(_ tool: String, value: String?, window: UIWindow, connection: String, revision: Int) -> [String: Any] {
+    func command(_ tool: SwiftSimRemoteDeveloperTool, value: String?, window: UIWindow, connection: String, revision: Int) -> [String: Any] {
         let inputs = value?.split(separator: ":", omittingEmptySubsequences: false) ?? []
         guard let id = inputs.first.map(String.init), UUID(uuidString: id) != nil else {
             return ["success": false, "error": "DEVELOPER_FRAME_TRACE_INVALID"]
         }
-        if tool == "frame-timing-arm" {
+        if tool == .frameTimingArm {
             guard inputs.count == 2, let seconds = Int(inputs[1]), (1...8).contains(seconds) else {
                 return ["success": false, "error": "DEVELOPER_FRAME_TRACE_INVALID"]
             }
@@ -72,7 +72,7 @@ final class SwiftSimFrameRecorder: NSObject {
             displayLink.add(to: .main, forMode: .common)
             return ["success": true, "state": next.state, "trace_id": id]
         }
-        guard tool == "frame-timing-read", inputs.count == 1, let capture,
+        guard tool == .frameTimingRead, inputs.count == 1, let capture,
               capture.id == id, capture.window === window,
               capture.connection == connection, capture.revision == revision else {
             return ["success": false, "error": "DEVELOPER_FRAME_TRACE_NOT_FOUND"]
