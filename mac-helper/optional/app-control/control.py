@@ -233,7 +233,7 @@ def read_profile(root):
 
 def parse(args):
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
-    parser.add_argument("command", choices=["pair", "configure", "status", "check", "open", "screen", "tap", "type", "scroll", "screenshot", "close", "request-create", "request-get", "request-approve", "request-cancel"])
+    parser.add_argument("command", choices=["pair", "configure", "status", "check", "open", "screen", "tap", "type", "scroll", "screenshot", "close", "record-scope", "request-create", "request-get", "request-approve", "request-cancel"])
     for option in ["host", "key-file", "record", "device-id", "app", "session", "filter", "text", "text-file", "type", "observation", "direction", "request", "authority", "audience", "name"]:
         parser.add_argument("--" + option)
     for option in ["port", "minutes"]: parser.add_argument("--" + option, type=int)
@@ -314,6 +314,7 @@ def execute(args, root, provider_factory=Provider):
         "status": set(), "check": set(), "open": {"app", "minutes", "request", "authority"}, "screen": {"session", "filter"},
         "tap": {"session", "text", "type", "observation", "x", "y"},
         "type": {"session", "text", "text_file", "observation", "clear", "submit"},
+        "record-scope": {"session"},
         "scroll": {"session", "observation", "direction"}, "screenshot": {"session"}, "close": {"session"},
         "request-create": {"app", "name", "authority", "audience"}, "request-get": {"app", "request", "authority", "audience"},
         "request-approve": {"request", "authority", "audience", "minutes"}, "request-cancel": {"request", "authority", "audience"},
@@ -413,6 +414,16 @@ def execute(args, root, provider_factory=Provider):
         session = session_for(root, a.session, allow_expired=a.command == "close")
         if a.command == "close":
             return close_runner(provider, profile, root)
+        if a.command == "record-scope":
+            if not session.get("request"): fail("APPROVAL_REQUIRED")
+            request = private_read(root / "request.json")
+            if (request.get("id") != session["request"] or request.get("state") != "consumed"
+                    or request.get("app") != session["app"] or request.get("deviceId") != profile["deviceId"]):
+                fail("APPROVAL_REQUIRED")
+            checked_info(provider, profile, session["app"])
+            session_for(root, a.session)
+            return {"outcome": "record-scope", "app": session["app"], "request": session["request"],
+                "peer": str(ipaddress.ip_address(profile["host"])), "expiresAt": session["expiresAt"]}
         if a.command == "screen": return {"outcome": "observed", **observation(provider, profile, session, root, a.filter)}
         if a.command == "screenshot":
             info = checked_info(provider, profile, session["app"])

@@ -95,6 +95,23 @@ class ControlTests(unittest.TestCase):
         self.code('REQUEST_REQUIRED',lambda:self.run_control('request-approve','--request',request,'--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001'))
         self.code('APPROVAL_REQUIRED',lambda:self.run_control('open','--app',APP,'--request',next_request['id'],'--authority','a'*64))
 
+    def test_frame_recording_requires_the_consumed_request_and_exact_foreground_app(self):
+        request=self.request()
+        self.run_control('request-approve','--request',request,'--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001')
+        opened=self.run_control('open','--app',APP,'--request',request,'--authority','a'*64)
+        scope=['record-scope','--session',opened['session']]
+        self.fake.calls=[]
+        result=self.run_control(*scope)
+        self.assertEqual(result['request'],request)
+        self.assertEqual(result['peer'],'100.64.0.2')
+        self.assertEqual([method for method,_ in self.fake.calls],['device_info'])
+        self.fake.front='dev.other.app'
+        self.code('FOREGROUND_REQUIRED',lambda:self.run_control(*scope))
+        saved=c.private_read(self.root/'request.json')
+        saved['state']='closed'
+        c.private_write(self.root/'request.json',saved)
+        self.code('APPROVAL_REQUIRED',lambda:self.run_control(*scope))
+
     def test_expiry_wrong_pairing_and_other_app_invalidate_request(self):
         request=self.request()
         self.code('REQUEST_REQUIRED',lambda:self.run_control('request-get','--request',request,'--authority','b'*64))

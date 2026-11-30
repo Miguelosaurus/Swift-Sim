@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { performAppTool, readAppContext, saveContextImage, validateContextJPEG } from "../mac-helper/src/appContext.js";
+import { openFrameTimingChannel, performAppTool, readAppContext, saveContextImage, validateContextJPEG } from "../mac-helper/src/appContext.js";
 import { NodeArtifactStore } from "../mac-helper/src/infrastructure/nodeArtifactStore.js";
 
 function readArtifact(root, path) {
@@ -35,6 +35,30 @@ function fixture() {
     control: async (request) => { requests.push(request); return response(); } };
   return { root, options, requests, cleanup() { rmSync(root, { recursive: true, force: true }); } };
 }
+
+test("frame timing pins the runner peer and rejects another Debug process", async () => {
+  const f = fixture();
+  try {
+    const peer = "100.64.0.2";
+    const traceID = "11111111-1111-4111-8111-111111111111";
+    const sent = [];
+    let returnedIdentity = identity;
+    const control = async (request) => {
+      sent.push(request);
+      return response({ capabilities: [...capabilities, "developer-frame-timing-v1"],
+        identity: returnedIdentity, operation_id: request.operation_id,
+        result: { success: true, trace_id: traceID, state: "warming" } });
+    };
+    const options = { ...f.options, control, peer, app: identity.bundle_id };
+    await assert.rejects(openFrameTimingChannel({ ...options, app: "dev.other.app" }), { code: "APP_CONTEXT_SCOPE_REQUIRED" });
+    assert.equal(sent.length, 0);
+    const channel = await openFrameTimingChannel(options);
+    assert.equal((await channel("frame-timing-arm", traceID + ":3")).state, "warming");
+    assert.ok(sent.every((request) => request.peer_address === peer));
+    returnedIdentity = { ...identity, root_revision: 3 };
+    await assert.rejects(channel("frame-timing-read", traceID), { code: "APP_CONTEXT_TOOL_UNCONFIRMED" });
+  } finally { f.cleanup(); }
+});
 
 test("context defaults to a scoped current-project observation, with no capture or setup", async () => {
   const f = fixture();
