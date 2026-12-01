@@ -4,6 +4,10 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.20 - 2026-12-01
+
+- Fix Release builds of apps that depend on SwiftSimLive.
+
 ## 0.6.19 - 2026-11-30
 
 - Restore connections from iPhone Debug builds with frame timing enabled.
