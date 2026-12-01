@@ -4,8 +4,8 @@
 
 Checked November 29, 2026 through App Store Connect. Companion **0.6.15 (23.1)**
 is ready for internal testing and its external submission is **Waiting for
-Review**. Swift Sim 0.6.19 updates the Mac helper and the Debug SDK used by target
-apps. Those hot reload changes work with the current Companion build.
+Review**. Swift Sim 0.6.20 fixes Release compilation for apps that use SwiftSimLive.
+The current Companion build works with this update.
 
 ## Beta Description
 
