@@ -15,6 +15,10 @@ printf '%s\n' "$FORMULA_TEXT" | ruby -c >/dev/null
 grep -q 'depends_on "node@24"' <<< "$FORMULA_TEXT"
 grep -q 'dist/mac-helper/bin/swift-sim-entry.js' <<< "$FORMULA_TEXT"
 grep -q 'dist/mac-helper/bin/swift-sim-helper-entry.js' <<< "$FORMULA_TEXT"
+if ! grep -Fq 'export SWIFT_SIM_MARKETPLACE_ROOT="#{opt_libexec}"' <<< "$FORMULA_TEXT"; then
+  echo "Homebrew launcher must identify the managed install so Swift Sim can start its registered service." >&2
+  exit 1
+fi
 
 echo "Verified Homebrew formula syntax and Node 24 compiled entrypoints"
 
