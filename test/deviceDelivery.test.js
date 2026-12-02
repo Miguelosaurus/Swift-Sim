@@ -31,6 +31,8 @@ test("quick tunnel rate limiting survives the manager's fallback error", () => {
   const fallback = "Tunnel exited before expiry (1).";
   assert.match(quickTunnelFailure("ERR Error unmarshaling QuickTunnel response: error code: 1015", fallback), /Cloudflare rate-limited.*1015/);
   assert.match(quickTunnelFailure('status_code="429 Too Many Requests"', fallback), /Cloudflare rate-limited/);
+  assert.match(quickTunnelFailure("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed", fallback), /Cloudflare rate-limited/);
+  assert.equal(quickTunnelFailure("listening on 127.0.0.1:4290", fallback), fallback);
   assert.equal(quickTunnelFailure("connection refused", fallback), fallback);
 });
 

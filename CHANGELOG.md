@@ -4,6 +4,11 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.21 - 2026-12-01
+
+- Install finished iPhone builds over the Mac's private Tailscale route when Cloudflare refuses the temporary link.
+- Report Cloudflare's current rate-limit response instead of "Tunnel exited before expiry".
+
 ## 0.6.20 - 2026-12-01
 
 - Fix Release builds of apps that depend on SwiftSimLive.

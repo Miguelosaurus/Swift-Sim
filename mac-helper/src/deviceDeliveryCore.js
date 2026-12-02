@@ -131,7 +131,9 @@ export function parseQuickTunnelUrl(output) {
 }
 
 export function quickTunnelFailure(output, fallback) {
-  return /\b(?:error(?: code)?\s*[:=]?\s*1015|429\s+too many requests)\b/i.test(output)
+  // cloudflared has reported the same rate limit as "error code: 1015",
+  // "429 Too Many Requests" and "provisioning failed with status 429".
+  return /\b(?:error(?: code)?\s*[:=]?\s*1015|429\s+too many requests|status(?:_code)?\s*[:=]?\s*"?429)\b/i.test(output)
     ? "Cloudflare rate-limited the temporary install link (HTTP 429 / error 1015). Try again later or use the Mac's private Tailscale connection."
     : fallback;
 }

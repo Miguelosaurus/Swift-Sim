@@ -143,6 +143,50 @@ test("prepareDelivery preserves custom and quick-tunnel projections with clock-o
   assert.ok(saved.some((entry) => entry.id === "quick" && entry.state === "ready"));
 });
 
+test("a refused Quick Tunnel delivers a finished build over the private Tailscale route", async () => {
+  const announced = [];
+  const refused = new Error("Cloudflare rate-limited the temporary install link (HTTP 429 / error 1015).");
+  const { deps, saved } = harness({
+    privateDeliveryBaseUrl: async () => "https://mac.tailnet.ts.net",
+    async announceReadyBuild(id) { announced.push(id); },
+  });
+  deps.delivery.ensure = async () => { throw refused; };
+  const runtime = createDeviceBuildRuntimeController(deps);
+  const created = await runtime.createBuild({ scheme: "App" });
+  const ready = await runtime.runCliBuild(created);
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.remoteBaseUrl, "https://mac.tailnet.ts.net");
+  assert.deepEqual(ready.delivery, { mode: "custom", provider: "user-configured", expiresAt: ready.expiresAt });
+  assert.ok(ready.logs.some((line) => line.includes("rate-limited") && line.includes("private Tailscale route")));
+  assert.deepEqual(announced, [created.id]);
+  assert.ok(!saved.some((entry) => entry.id === created.id && entry.state === "failed"));
+});
+
+test("a refused Quick Tunnel still fails with its real cause when no private route is ready", async () => {
+  const refused = new Error("Cloudflare rate-limited the temporary install link (HTTP 429 / error 1015).");
+  for (const privateDeliveryBaseUrl of [undefined, async () => "", async () => { throw new Error("offline"); }]) {
+    const { deps } = harness(privateDeliveryBaseUrl ? { privateDeliveryBaseUrl } : {});
+    deps.delivery.ensure = async () => { throw refused; };
+    const runtime = createDeviceBuildRuntimeController(deps);
+    const quick = build("quick");
+    await assert.rejects(runtime.prepareDelivery(quick), refused);
+    assert.equal(quick.state, "failed");
+    assert.equal(quick.remoteBaseUrl, undefined);
+    assert.ok(quick.logs.includes(refused.message));
+  }
+});
+
+test("renewals do not swap a Quick Tunnel build onto the private route", async () => {
+  const refused = new Error("Tunnel exited before expiry (1).");
+  const { deps } = harness({ privateDeliveryBaseUrl: async () => "https://mac.tailnet.ts.net" });
+  deps.delivery.ensure = async () => { throw refused; };
+  const runtime = createDeviceBuildRuntimeController(deps);
+  const renewal = { ...build("renewal"), state: "ready", pendingRenewal: { id: "r1" } };
+  await assert.rejects(runtime.prepareDelivery(renewal, { markBuildFailed: false }), refused);
+  assert.equal(renewal.remoteBaseUrl, undefined);
+  assert.equal(renewal.delivery.mode, "quick-tunnel");
+});
+
 test("an enrolled Mac uses the named route by default and honors an explicit Quick Tunnel", async () => {
   const { deps, delivery } = harness();
   const options = [];
