@@ -96,6 +96,7 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   artifactRetention?: ArtifactRetentionLike,
  *   announceReadyBuild(buildID: string): Promise<unknown>,
  *   reportRetentionError?(message: string): unknown,
+ *   privateDeliveryBaseUrl?(): string | Promise<string>,
  * }} DeviceBuildRuntimeDependencies */
 
 const ACTIVE_BUILD_STATES = new Set([
@@ -188,31 +189,36 @@ export function createDeviceBuildRuntimeController(dependencies) {
       const ttlMinutes = normalizeDeviceBuildTTLMinutes(build.installTTLMinutes);
       const managed = build.delivery?.mode === "managed-tunnel";
       if (!managed && (build.remoteBaseUrl || build.delivery?.mode === "custom")) {
-        build.expiresAt = dependencies.capabilityExpiresAt({
-          ttlMinutes,
-          deliveryExpiresAt: "",
-          now: dependencies.clock.now().getTime(),
-        });
-        build.delivery = {
-          mode: "custom",
-          provider: "user-configured",
-          expiresAt: build.expiresAt,
-        };
-        build.state = "ready";
-        ensureBuildNotCancelled(build);
-        dependencies.store.save(build);
-        return build;
+        return markCustomDeliveryReady(build, ttlMinutes);
       }
 
       deliveryReferenceID = build.pendingRenewal?.id
         ? `renewal:${build.pendingRenewal.id}`
         : build.delivery?.referenceID || `build:${build.id}`;
-      const delivery = await dependencies.delivery.ensure({
-        ttlMinutes,
-        cancelPath: build.control?.cancelPath || "",
-        referenceID: deliveryReferenceID,
-        ...(managed ? { managed, background } : {}),
-      });
+      let delivery;
+      try {
+        delivery = await dependencies.delivery.ensure({
+          ttlMinutes,
+          cancelPath: build.control?.cancelPath || "",
+          referenceID: deliveryReferenceID,
+          ...(managed ? { managed, background } : {}),
+        });
+      } catch (error) {
+        // A finished, signed build must not be lost because a public Quick
+        // Tunnel was refused (for example Cloudflare's 429 / error 1015).
+        // When the Mac's private Tailscale route already serves the helper,
+        // a paired phone can install over it without any public tunnel.
+        if (managed || build.pendingRenewal || hasErrorCode(error, "SWIFT_SIM_BUILD_CANCELLED"))
+          throw error;
+        const privateBaseUrl = await privateDeliveryBaseUrl();
+        if (!privateBaseUrl) throw error;
+        ensureBuildNotCancelled(build);
+        build.remoteBaseUrl = privateBaseUrl;
+        buildLogs(build).push(
+          `${error instanceof Error ? error.message : String(error)} Using the Mac's private Tailscale route instead.`,
+        );
+        return markCustomDeliveryReady(build, ttlMinutes);
+      }
       startedGeneration = delivery.generation || "";
       ensureBuildNotCancelled(build);
       build.expiresAt = dependencies.capabilityExpiresAt({
@@ -261,6 +267,34 @@ export function createDeviceBuildRuntimeController(dependencies) {
         dependencies.store.save(build);
       } catch {}
       throw error;
+    }
+  }
+
+  /** @param {BuildRecord} build @param {number} ttlMinutes */
+  function markCustomDeliveryReady(build, ttlMinutes) {
+    build.expiresAt = dependencies.capabilityExpiresAt({
+      ttlMinutes,
+      deliveryExpiresAt: "",
+      now: dependencies.clock.now().getTime(),
+    });
+    build.delivery = {
+      mode: "custom",
+      provider: "user-configured",
+      expiresAt: build.expiresAt,
+    };
+    build.state = "ready";
+    ensureBuildNotCancelled(build);
+    dependencies.store.save(build);
+    return build;
+  }
+
+  async function privateDeliveryBaseUrl() {
+    if (typeof dependencies.privateDeliveryBaseUrl !== "function") return "";
+    try {
+      const value = await dependencies.privateDeliveryBaseUrl();
+      return typeof value === "string" && /^https?:\/\//.test(value) ? value : "";
+    } catch {
+      return "";
     }
   }
 

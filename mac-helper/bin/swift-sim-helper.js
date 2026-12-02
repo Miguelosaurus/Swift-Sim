@@ -160,6 +160,10 @@ function initializeCompatibilityRuntime({ announceReadyBuild } = {}) {
       });
     },
     reportRetentionError: (message) => console.error(message),
+    privateDeliveryBaseUrl: async () => {
+      const setup = await setupStatusRuntime?.setupStatus({ host: DEFAULT_HOST, port: DEFAULT_PORT });
+      return setup?.ok ? setup.tailscaleServe?.remoteBaseUrl || "" : "";
+    },
     delivery: deviceDelivery,
     pathExists: existsSync,
     clock: runtime.clock,
