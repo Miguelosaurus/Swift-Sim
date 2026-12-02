@@ -37,9 +37,11 @@ class SwiftSim < Formula
   private
 
   def write_launcher(name, script)
+    # Swift Sim uses the explicit package root to select Homebrew service management.
     (bin/name).write <<~SH
       #!/bin/bash
       export PATH="#{Formula["node@24"].opt_bin}:#{Formula["cloudflared"].opt_bin}:$PATH"
+      export SWIFT_SIM_MARKETPLACE_ROOT="#{opt_libexec}"
       exec "#{Formula["node@24"].opt_bin}/node" "#{libexec}/#{script}" "$@"
     SH
   end
