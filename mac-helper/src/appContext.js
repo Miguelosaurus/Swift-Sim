@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -13,6 +14,8 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 // Element IDs act like agent-device refs: valid only for the latest screen read.
 const ELEMENT_REF_AGE = 60 * 1000;
 const POINT = /^\d{1,5}(\.\d+)?$/;
+const CONTEXT_SCHEMA = 1;
+const ENGINE_IDENTITY_MISMATCH = "DEVELOPER_IDENTITY_MISMATCH";
 
 export async function performAppTool({ appearance, textSize, layoutDirection, refresh = false, tap, tapLabel, longPress, swipe, scroll, type,
   project, workspace, scheme, cwd = process.cwd(), capturePath = join(homedir(), ".swift-sim/live/compilations.json"), control,
@@ -38,7 +41,7 @@ export async function performAppTool({ appearance, textSize, layoutDirection, re
     const { queuedLiveEngineControl } = control ? {} : await import("./liveReload.js");
     const request = control || queuedLiveEngineControl;
     const selector = { bundle_id: expected.bundle_id, executable_uuid: expected.executable_uuid, debug_dylib_uuid: expected.debug_dylib_uuid };
-    const current = validateResponse(await request({ action: "developer_context", ...selector, screenshot: false }, { timeoutMs: 10_000 }), expected);
+    const current = await readConnectedContext(request, selector, expected);
     if (!current.capabilities?.includes("developer-context-v1")) throw failure("APP_CONTEXT_UPDATE_REQUIRED");
     if ((tool === "text-size" || tool === "layout-direction") && !current.capabilities?.includes("developer-environment-v1")) throw failure("APP_CONTEXT_UPDATE_REQUIRED");
     if (!current.identity.is_active || !current.identity.root_ready) throw failure("APP_CONTEXT_FOREGROUND_REQUIRED");
@@ -90,15 +93,13 @@ export async function performAppTool({ appearance, textSize, layoutDirection, re
       tool, ...(refresh ? { state: "refresh-requested" } : tool === "appearance" ? { appearance: value } : { value }),
       nativeCodeUpdate: false };
   } catch (error) {
-    const code = error?.code && Object.hasOwn(GUIDANCE, error.code) ? error.code : "APP_CONTEXT_UNAVAILABLE";
-    return { schemaVersion: 1, outcome: "needs-user-action", code, guidance: GUIDANCE[code],
-      ...(error.matchingIds ? { matchingIds: error.matchingIds } : {}) };
+    return contextFailure(error);
   }
 }
 
 // One-shot only. No helper runtime registration, subscriptions, or setup probes.
 export async function readAppContext({ project, workspace, scheme, screenshot = false, elements = false, report,
-  cwd = process.cwd(), capturePath = join(homedir(), ".swift-sim/live/compilations.json"),
+  cwd = process.cwd(), capturePath = join(homedir(), ".swift-sim/live/compilations.json"), waitForIdentity,
   artifactRoot = join(homedir(), ".swift-sim"), control, now = () => Date.now(),
   elementsPath = join(artifactRoot, "app-context-elements.json"),
   saveImage = (value) => saveContextImage(value, { rootPath: artifactRoot, now }),
@@ -131,8 +132,7 @@ export async function readAppContext({ project, workspace, scheme, screenshot = 
         app: { bundleId: expected.bundle_id, version: expected.bundle_version, build: expected.build_number, configuration: "Debug" },
         runtime: { state: "not-observed" }, report: entry };
     }
-    const response = await request({ action: "developer_context", ...selector, screenshot }, { timeoutMs: 10_000 });
-    const data = validateResponse(response, expected);
+    const data = await readConnectedContext(request, selector, expected, screenshot, waitForIdentity);
     if (!Array.isArray(data.capabilities) || !data.capabilities.includes("developer-context-v1")) throw failure("APP_CONTEXT_UPDATE_REQUIRED");
     const identity = data.identity;
     if (typeof identity.is_active !== "boolean" || typeof identity.root_ready !== "boolean"
@@ -166,8 +166,7 @@ export async function readAppContext({ project, workspace, scheme, screenshot = 
     }
     return result;
   } catch (error) {
-    const code = error?.code && Object.hasOwn(GUIDANCE, error.code) ? error.code : "APP_CONTEXT_UNAVAILABLE";
-    return { schemaVersion: 1, outcome: "needs-user-action", code, guidance: GUIDANCE[code] };
+    return contextFailure(error);
   }
 }
 
@@ -225,18 +224,64 @@ function validateInspection(value, revision, now) {
     coverage: "Public accessibility and UIKit candidates; custom drawing and some SwiftUI elements may be absent. Geometry does not prove hittability. IDs are snapshot-local; no source-file mapping." };
 }
 
+async function readConnectedContext(request, selector, expected, screenshot = false, wait = delay) {
+  const query = { action: "developer_context", ...selector, screenshot };
+  let response = await request(query, { timeoutMs: 10_000 });
+  // The TCP connection and its identity advertisement arrive separately.
+  // Poll only the same exact selector, never fall back to the unscoped client.
+  for (const interval of [125, 250, 500, 1_000, 2_000]) {
+    if (response?.error !== ENGINE_IDENTITY_MISMATCH) break;
+    await wait(interval);
+    response = await request(query, { timeoutMs: 10_000 });
+  }
+  if (response?.error !== ENGINE_IDENTITY_MISMATCH) return validateResponse(response, expected);
+  const status = await request({ action: "status" }, { timeoutMs: 2_000 });
+  const observed = status?.success === true ? status.data : undefined;
+  const code = observed?.has_connected_client === false ? "APP_CONTEXT_CLIENT_DISCONNECTED"
+    : observed?.has_connected_client === true && !observed.client_identity ? "APP_CONTEXT_IDENTITY_PENDING"
+      : "APP_CONTEXT_ENGINE_TARGET_MISMATCH";
+  throw mismatch(code, "engine-target", expected, observed?.client_identity, null);
+}
+
 function validateResponse(response, expected) {
   if (!response) throw failure("APP_CONTEXT_UNAVAILABLE");
   if (response.success !== true) {
     const code = String(response.error || "");
     if (code.includes("REPORT_NOT_FOUND")) throw failure("APP_CONTEXT_REPORT_NOT_FOUND");
     if (code.includes("BUSY")) throw failure("APP_CONTEXT_BUSY");
-    if (code.includes("IDENTITY_MISMATCH")) throw failure("APP_CONTEXT_WRONG_APP");
+    if (code.includes("IDENTITY_MISMATCH")) throw mismatch("APP_CONTEXT_ENGINE_TARGET_MISMATCH", "engine-target", expected, response.data?.identity, response.data?.schema_version);
     if (code.includes("CAPTURE") || code.includes("SCREENSHOT") || code.includes("FOREGROUND")) throw failure("APP_CONTEXT_CAPTURE_UNAVAILABLE");
     throw failure("APP_CONTEXT_UPDATE_REQUIRED");
   }
-  if (response.data?.schema_version !== 1 || !liveBinaryMatches(expected, response.data.identity)) throw failure("APP_CONTEXT_WRONG_APP");
+  const actual = response.data?.identity;
+  const schema = response.data?.schema_version;
+  if (schema !== CONTEXT_SCHEMA) throw mismatch("APP_CONTEXT_SCHEMA_MISMATCH", "schema-version", expected, actual, schema);
+  if (!liveBinaryMatches(expected, actual)) {
+    const wrongBuild = ["bundle_id", "bundle_version", "build_number"].some(key => expected[key] !== actual?.[key]);
+    throw mismatch(wrongBuild ? "APP_CONTEXT_WRONG_APP" : "APP_CONTEXT_BINARY_MISMATCH",
+      wrongBuild ? "app-build" : "binary-uuid", expected, actual, schema);
+  }
   return response.data;
+}
+
+function mismatch(code, check, expected, actual, schema) {
+  const fields = (identity, version) => ({
+    bundleId: publicIdentityValue(identity?.bundle_id, /^[A-Za-z0-9.-]{1,256}$/),
+    version: publicIdentityValue(identity?.bundle_version, /^[A-Za-z0-9.-]{1,80}$/),
+    build: publicIdentityValue(identity?.build_number, /^[A-Za-z0-9.-]{1,80}$/),
+    executableUUID: publicIdentityValue(identity?.executable_uuid, UUID)?.toLowerCase() ?? null,
+    debugDylibUUID: publicIdentityValue(identity?.debug_dylib_uuid, UUID)?.toLowerCase() ?? null,
+    schemaVersion: Number.isSafeInteger(version) && version >= 0 ? version : null,
+  });
+  return Object.assign(failure(code), { diagnostic: { check, expected: fields(expected, CONTEXT_SCHEMA), actual: fields(actual, schema) } });
+}
+
+function publicIdentityValue(value, pattern) { return typeof value === "string" && pattern.test(value) ? value : null; }
+function contextFailure(error) {
+  const code = error?.code && Object.hasOwn(GUIDANCE, error.code) ? error.code : "APP_CONTEXT_UNAVAILABLE";
+  return { schemaVersion: 1, outcome: "needs-user-action", code, guidance: GUIDANCE[code],
+    ...(error?.diagnostic ? { diagnostic: error.diagnostic } : {}),
+    ...(error?.matchingIds ? { matchingIds: error.matchingIds } : {}) };
 }
 
 // Read-only timing transport for the optional app-control recorder. The
@@ -469,6 +514,11 @@ const GUIDANCE = {
   APP_CONTEXT_UNAVAILABLE: "The connected Debug app could not be inspected. Check the matching app and Mac when available; no build or restart was started.",
   APP_CONTEXT_UPDATE_REQUIRED: "This Debug app and engine need the developer-menu update before context can be read. No automatic update was started.",
   APP_CONTEXT_WRONG_APP: "The matching Debug app is unavailable on this connection. No context from a different app or build was returned.",
+  APP_CONTEXT_CLIENT_DISCONNECTED: "No Debug app is connected to the private engine. Bring the requested app to the foreground and wait for it to connect.",
+  APP_CONTEXT_IDENTITY_PENDING: "A socket is connected, but the engine has not confirmed a Debug app identity. Check that this app uses the matching SwiftSimLive SDK.",
+  APP_CONTEXT_ENGINE_TARGET_MISMATCH: "The engine could not select one connection for this exact Debug build. Check which build is running and whether more than one copy is connected.",
+  APP_CONTEXT_SCHEMA_MISMATCH: "The app context response uses a different schema version. Check the Swift Sim engine and Debug SDK versions.",
+  APP_CONTEXT_BINARY_MISMATCH: "The running binary UUIDs differ from the signed Debug capture. Open the exact build created from this project.",
   APP_CONTEXT_BUSY: "Hot reload is using the connection. Read context after it completes; no edit was retried.",
   APP_CONTEXT_REPORT_NOT_FOUND: "There is no saved user report for this Debug build. Use --screenshot to inspect the running app directly; no report from another app was returned.",
   APP_CONTEXT_REPORT_EXPIRED: "The saved report has expired. Request current app context instead.",

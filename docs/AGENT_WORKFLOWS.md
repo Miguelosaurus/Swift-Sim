@@ -113,6 +113,11 @@ swift-sim build-device \
 
 Use `--workspace` for an `.xcworkspace` project.
 
+Pass `--notify-install` when the recipient needs to open Swift Sim to install.
+Leave it off when you intend to install from the Mac with `deliver-build`. The
+paired Companion can still list the ready build. Automatic delivery sends the
+install alert if it hands off to a Swift Sim install link.
+
 Before handoff, check the returned build state, app identity, signing compatibility, delivery mode, and HTTPS link. Then provide the link as **Open in Swift Sim to Install**.
 
 Do not uninstall an existing app. Matching bundle identifier, team, and compatible entitlements preserve its app container.

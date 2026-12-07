@@ -7,6 +7,10 @@ handling, native input, and normal Stop action remain upstream implementations.
 Upstream attribution/license are packaged in `../vendor/LICENSE` and remain in
 the downloaded source. These files do not enter any developer's app or Debug SDK.
 
+The bounded runner leaves XCTest foregrounded during startup so iOS can finish
+UI Automation authorization. After startup, the existing callback returns the
+user to Swift Sim.
+
 `lifetime.patch` starts one ten-minute monotonic timer in the runner when its
 test body begins. Its first Swift Sim launch may select 5, 10, 30 or 60 minutes,
 measured from that same start time. The selection is immutable; repeated launch

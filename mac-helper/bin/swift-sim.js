@@ -348,7 +348,7 @@ async function deliverChangeCommand(args) {
         const { snapshotBuildInputs } = await import("../src/buildInputSnapshot.js");
         unchanged = snapshotBuildInputs(projectRootForDescriptor(input.workspace || input.project));
       }
-      const built = await runDeliveryDeviceBuild(input);
+      const built = await runDeliveryDeviceBuild(input, { notifyInstall: values.install === "link" });
       try { unchanged?.(); }
       catch (error) {
         const { holdChangedBuild } = await import("../src/buildDelivery.js");
@@ -360,7 +360,7 @@ async function deliverChangeCommand(args) {
     ...(values.install === "auto" ? { installBuild: async input => {
       const { deliverSavedBuild } = await import("../src/buildDelivery.js");
       return deliverSavedBuild({ ...input, device: values.device });
-    } } : {}),
+    }, installLinkReady: async id => (await import("../src/buildDelivery.js")).requestSavedBuildInstallAlert(id) } : {}),
     liveOnly: Boolean(values["live-only"]),
     verbose: Boolean(values["verbose-json"]),
   });
@@ -374,7 +374,7 @@ function deliveryFiles(beforePaths, afterPaths) {
 }
 
 
-async function runDeliveryDeviceBuild(input) {
+async function runDeliveryDeviceBuild(input, { notifyInstall = false } = {}) {
   const helperArgs = ["build-device"];
   const add = (flag, value) => { if (value !== undefined && value !== null && value !== "") helperArgs.push(flag, String(value)); };
   add("--project", input.project); add("--workspace", input.workspace); add("--scheme", input.scheme); add("--configuration", input.configuration);
@@ -382,6 +382,7 @@ async function runDeliveryDeviceBuild(input) {
   for (const setting of input["build-setting"] || []) add("--build-setting", setting);
   if (input["allow-provisioning-updates"]) helperArgs.push("--allow-provisioning-updates");
   if (input["replace-app-data"]) helperArgs.push("--replace-app-data");
+  if (notifyInstall) helperArgs.push("--notify-install");
   const result = spawnSync(process.execPath, [helperEntryPath, ...helperArgs], { encoding: "utf8", env: process.env, maxBuffer: 32 * 1024 * 1024 });
   if (result.status !== 0) {
     const error = new Error(compactError(result) || "The signed Swift Sim build failed.");
@@ -1031,7 +1032,7 @@ Usage:
   swift-sim doctor [--json]       Check install and optional Simulator setup
   swift-sim update                Update Homebrew and detected agent integrations
   swift-sim notifications ...    Configure or inspect Apple push delivery
-  swift-sim build-device ...      Build a signed iPhone install
+  swift-sim build-device ...      Build a signed iPhone install (add --notify-install for a phone alert)
   swift-sim resume-device-build   Finish a preserved Debug build with --build-id
   swift-sim live-status ...       Check remote on-device hot reload readiness
   swift-sim app-context ...       Read Debug context; --elements, --screenshot or --report latest on demand

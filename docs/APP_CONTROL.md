@@ -8,7 +8,7 @@ it or load its adapter. There is no new dependency in your app or the Debug SDK.
 ## Setup
 
 The providers are separately signed **iCTRL 1.98.16** and the bounded
-**Swift Sim App Testing 1.98.16-swiftsim.3** variant, based on source revision
+**Swift Sim App Testing 1.98.16-swiftsim.4** variant, based on source revision
 `c1e4268859ba858d1579f7b846a56cb40641b7f6`. The unchanged Python RPC client is
 packaged with attribution. Python 3.9 or later is used only when an app-control
 command runs; no pip packages, model, or cloud account are required.
@@ -66,7 +66,7 @@ probe, or install anything on the phone. Pairing accepts explicit Tailscale IP
 addresses; there is no public endpoint, discovery scan, proxy, or redirect path.
 
 The companion's optional **app page → Test with agent → Open testing app**
-entry (or **Allow testing** for an agent request) opens the installed runner and requests a return to Swift Sim. It is also
+entry opens the installed runner and requests a return to Swift Sim. It is also
 available under **Mac connection → Test with agent**. The
 `swift-sim://app-testing` link presents that screen without starting testing.
 The first launch can still require normal iOS approvals and the runner's Remote
@@ -108,7 +108,7 @@ Use `app-control request --app <bundle-id> --queue` to reserve the next request.
 It becomes eligible for its own approval after the current runner shuts down.
 Companion shows **Testing finished** when it sees the completed lease.
 
-The 1.98.16-swiftsim.3 runner stops after five minutes without app testing
+The 1.98.16-swiftsim.3 and later runners stop after five minutes without app testing
 commands, even if the Mac disconnects. Readiness checks do not reset the idle
 timer. The time selected on the phone still caps the session. A previously
 installed 1.98.16-swiftsim.2 runner keeps its hard stop and supports the same
@@ -126,9 +126,11 @@ swift-sim app-control open --app <bundle-id> --request <request-id>
 
 The phone notification identifies the app and offers **Allow Testing**. A
 normal tap opens Swift Sim's confirmation. The notification action starts the
-same flow. Confirm with Face ID, Touch ID or your iPhone passcode in Swift Sim
-before it opens the testing app. Swift Sim sends approval to the Mac after the
-testing app returns. A push receipt, a link or a
+same flow. When the runner is ready, confirm once with Face ID, Touch ID or your
+iPhone passcode while staying in Swift Sim. If the runner needs a cold start,
+tap **Prepare testing app** first. iOS may require its UI Automation passcode
+during that separate setup, especially after a restart. Once you return, tap
+**Allow testing** to approve the exact request in Swift Sim. A push receipt, a link or a
 callback alone grants no input. The helper verifies the current Mac pairing,
 selected notification registration, app and request before admitting a session.
 Requests expire after five minutes and are consumed once. Approval retries are
@@ -139,6 +141,9 @@ The Mac verifies that approval matches the phone's selected duration. Changes
 apply to the next launch, not an active session. Updating normal Swift
 Sim pairing invalidates unused requests; the testing runner's separate client
 authorization is managed on the runner itself.
+
+Update the optional runner to 1.98.16-swiftsim.4 to keep the cold-start iOS
+prompt in the foreground until startup finishes.
 
 One registered phone is selected automatically; ambiguous registrations require
 an explicit `--notification-device`. The agent handles selection. Request state

@@ -19,6 +19,18 @@ test("unreachable developer connection queues one foreground request", async () 
   const f = fixture(); assert.equal((await deliverSavedBuild(f.input)).state, "waiting");
   assert.deepEqual(f.calls.map(c => c[0]), ["prompt", "direct", "prompt"]);
 });
+test("saved-build delivery requests a Companion alert only after a link handoff", async () => {
+  const f = fixture();
+  const alerts = [];
+  const store = { requestInstallAlert: id => alerts.push(id) };
+  const prompt = async ({ operation }) => operation === "status" ? { code: "INSTALL_REQUEST_NOT_FOUND" }
+    : { code: "INSTALL_RUNNING_APP_REQUIRED", nextAction: "open-swift-sim" };
+  await deliverSavedBuild({ ...f.input, store, prompt, direct: async () => ({ state: "installed" }) });
+  assert.deepEqual(alerts, []);
+  const fallback = await deliverSavedBuild({ ...f.input, store, prompt });
+  assert.equal(fallback.nextAction, "open-swift-sim");
+  assert.deepEqual(alerts, [buildID]);
+});
 test("local delivery lists available choices with a complete saved-build retry", async () => {
   const f = fixture();
   f.build.project = f.input.project = "/tmp/My App.xcodeproj";

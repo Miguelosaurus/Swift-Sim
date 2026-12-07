@@ -90,7 +90,7 @@ test("swift-sim build-device announces through the compatibility helper and star
   try {
     const cli = new URL("../mac-helper/bin/swift-sim-entry.js", import.meta.url).pathname;
     const result = spawnSync(process.execPath, [cli, "build-device", "--project", join(home, "Fixture.xcodeproj"),
-      "--scheme", "Fixture", "--remote-base-url", "https://fixture.invalid"], {
+      "--scheme", "Fixture", "--remote-base-url", "https://fixture.invalid", "--notify-install"], {
       env, encoding: "utf8", timeout: 20000,
     });
     assert.equal(result.status, 0, result.stderr);

@@ -25,8 +25,9 @@ import uuid
 VERSION = "1.98.16"
 LEGACY_BOUNDED_VERSION = "1.98.16-swiftsim.1"
 DURATION_BOUNDED_VERSION = "1.98.16-swiftsim.2"
-BOUNDED_VERSION = "1.98.16-swiftsim.3"
-ADJUSTABLE_VERSIONS = (DURATION_BOUNDED_VERSION, BOUNDED_VERSION)
+BOUNDED_VERSION = "1.98.16-swiftsim.4"
+IDLE_BOUNDED_VERSIONS = ("1.98.16-swiftsim.3", BOUNDED_VERSION)
+ADJUSTABLE_VERSIONS = (DURATION_BOUNDED_VERSION, *IDLE_BOUNDED_VERSIONS)
 IDLE_TIMEOUT_SECONDS = 300
 DURATIONS = [5, 10, 30, 60]
 MAX_FILE = 64 * 1024
@@ -165,7 +166,7 @@ def phone_lifetime(value):
     return seconds
 
 def phone_idle_remaining(value):
-    if value.get("server_version") != BOUNDED_VERSION: return None
+    if value.get("server_version") not in IDLE_BOUNDED_VERSIONS: return None
     lifetime = value.get("swift_sim_lifetime", {})
     idle = lifetime.get("idle_seconds_remaining")
     if ("swift_sim_idle_expiry_v1" not in value.get("capabilities", [])
@@ -278,7 +279,7 @@ def read_profile(root):
 
 def parse(args):
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
-    parser.add_argument("command", choices=["pair", "configure", "status", "check", "open", "screen", "tap", "type", "scroll", "screenshot", "close", "record-scope", "request-create", "request-get", "request-approve", "request-cancel"])
+    parser.add_argument("command", choices=["pair", "configure", "status", "check", "open", "screen", "tap", "type", "scroll", "screenshot", "close", "record-scope", "request-create", "request-get", "request-ready", "request-approve", "request-cancel"])
     for option in ["host", "key-file", "record", "device-id", "app", "session", "filter", "text", "text-file", "type", "observation", "direction", "request", "authority", "audience", "name"]:
         parser.add_argument("--" + option)
     for option in ["port", "minutes"]: parser.add_argument("--" + option, type=int)
@@ -376,6 +377,27 @@ def testing_request(root, a, provider_factory=Provider):
             return request_result(root, a, value)
     if not active or not request_matches(value, a):
         raise ControlError("REQUEST_REQUIRED", busy=busy_lease(root, a.audience) if a.audience else None)
+    if a.command == "request-ready":
+        if not a.request or value["audience"] != a.audience or value["state"] != "pending": fail("REQUEST_REQUIRED")
+        if a.minutes not in DURATIONS: fail("INVALID_OPTIONS")
+        if occupied: lease_busy(busy_lease(root, a.audience))
+        profile = read_profile(root)
+        if profile["deviceId"] != value["deviceId"]: fail("DEVICE_CHANGED")
+        try:
+            info = checked_info(provider_factory(root, profile), profile)
+        except ControlError as error:
+            if error.code != "UNAVAILABLE": raise
+            return {"outcome": "runner-preparation-required"}
+        except OSError:
+            return {"outcome": "runner-preparation-required"}
+        remaining = phone_lifetime(info)
+        if remaining is not None and info["swift_sim_lifetime"].get("duration_seconds") != a.minutes * 60:
+            return {"outcome": "runner-duration-mismatch"}
+        idle = phone_idle_remaining(info)
+        valid = (remaining is not None and remaining > 2 and info["server_version"] in ADJUSTABLE_VERSIONS
+                 and (idle is None or idle > 2)
+                 and info.get("system", {}).get("screen_locked") is False)
+        return {"outcome": "runner-ready" if valid else "runner-preparation-required"}
     if a.command == "request-approve":
         if a.audience != value["audience"]: fail("REQUEST_REQUIRED")
         minutes = 10 if a.minutes is None else a.minutes
@@ -449,6 +471,7 @@ def execute(args, root, provider_factory=Provider):
         "record-scope": {"session"},
         "scroll": {"session", "observation", "direction"}, "screenshot": {"session"}, "close": {"session"},
         "request-create": {"app", "name", "authority", "audience", "queue"}, "request-get": {"app", "request", "authority", "audience"},
+        "request-ready": {"request", "authority", "audience", "minutes"},
         "request-approve": {"request", "authority", "audience", "minutes"}, "request-cancel": {"request", "authority", "audience"},
     }
     if any(k != "command" and v is not None and v is not False and k not in allowed[a.command] for k,v in vars(a).items()): fail("INVALID_OPTIONS")

@@ -514,3 +514,21 @@ test("completion refreshes a ready build after an older snapshot finishes saving
     assert.equal(f.store.snapshot().jobs.length, 1);
   } finally { release(); await older; await completion; await service.stop(); f.cleanup(); }
 });
+
+test("CLI builds are discoverable while native delivery is pending and alert only on link handoff", async () => {
+  const f = fixture();
+  try {
+    await f.service.runOnce(); await f.register(); f.advance();
+    const native = { ...f.build("native-build"), installAlertRequested: false };
+    const fallback = { ...f.build("fallback-build"), installAlertRequested: false };
+    f.setBuilds([native, fallback]);
+    await f.service.runOnce();
+    assert.ok(f.service.feed().events.some(event => event.buildId === native.id));
+    assert.equal(f.sent.length, 0);
+    native.installation = { state: "verified" };
+    fallback.installAlertRequested = true;
+    await f.service.runOnce();
+    await f.service.runOnce();
+    assert.deepEqual(f.sent.map(input => input.payload.buildId), [fallback.id]);
+  } finally { await f.service.stop(); f.cleanup(); }
+});

@@ -42,7 +42,7 @@ function fixture() {
         code: 0,
         stdout: JSON.stringify({
           schemaVersion: 1,
-          outcome: args[0] === "open" ? "session-open" : "request-pending",
+          outcome: { open: "session-open", "request-ready": "runner-ready" }[args[0]] ?? "request-pending",
           request: {
             id: ID,
             name: "Fixture",
@@ -172,6 +172,23 @@ test("testing status requires the exact phone registration before reading a leas
     assert.equal(res.statusCode, value === ID ? 200 : 400);
   }
   assert.equal(reads, 1);
+});
+
+test("runner readiness requires an authenticated request, audience and supported duration", async () => {
+  const f = fixture();
+  for (const [allowed, minutes, code] of [[false, 30, 401], [true, 31, 400], [true, 30, 200]]) {
+    const url = new URL(`http://private/api/app-testing/${ID}?deviceId=${ID}&runnerMinutes=${minutes}`);
+    const res = response();
+    await handleTestingRequestRoutes({
+      req: { method: "GET" }, res, url, privateHelper: true, authorize: async () => allowed,
+      service: f.service, installationId: () => "mac-one",
+    });
+    assert.equal(res.statusCode, code);
+    if (code === 200) assert.equal(JSON.parse(res.body).outcome, "runner-ready");
+  }
+  assert.deepEqual(f.calls.map(call => call.args), [
+    ["request-ready", "--request", ID, "--audience", ID, "--minutes", "30", "--authority", EPOCH],
+  ]);
 });
 
 test("pairing rotation during asynchronous body receipt refuses approval", async () => {

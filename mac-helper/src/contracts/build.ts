@@ -164,6 +164,7 @@ export interface DeviceBuildRecord {
   configuration: string;
   exportMethod: string;
   preserveData: boolean;
+  installAlertRequested?: boolean;
   createdAt: string;
   updatedAt: string;
   installTTLMinutes: number;
@@ -405,6 +406,7 @@ export const isDeviceBuildRecord: Validator<DeviceBuildRecord> = (
     !hasStringValue(value, "configuration") ||
     !hasStringValue(value, "exportMethod") ||
     !hasBoolean(value, "preserveData") ||
+    !hasOptionalBoolean(value, "installAlertRequested") ||
     !hasStringValue(value, "createdAt") ||
     !hasStringValue(value, "updatedAt") ||
     !isInteger(value.installTTLMinutes) ||

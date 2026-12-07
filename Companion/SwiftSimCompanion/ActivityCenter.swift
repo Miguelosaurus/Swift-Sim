@@ -473,43 +473,32 @@ final class ActivityCenter: ObservableObject {
         case expired
         case authenticationFailed
         case presentationInactive
-        case handoffAuthorizationLost
+        case runnerPreparationRequired
+        case runnerDurationMismatch
     }
     enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
 
-    // An in-memory authorization can cover only the one handoff it opened.
-    // Restoring a runner response after process death needs fresh authentication.
-    private var authorizedTestingHandoff: (handoff: AppTestingHandoff, generation: UInt64, launched: Bool)?
+    // A network retry may reuse only an approval for the same pending request
+    // and this pairing generation. A callback or app restart cannot create it.
+    private var testingAuthorization: (item: AppTestingRequest, generation: UInt64)?
 
-    func authorizeTestingHandoff(
-        _ handoff: AppTestingHandoff,
-        isPresented: () -> Bool,
-        authenticate: (String) async throws -> Bool = ActivityCenter.authenticateTesting,
-        onAuthorized: () -> Void
-    ) async throws {
-        guard let mac, let item = handoff.approval, let macID = handoff.macID,
-              macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
-        let expected = generation
-        try await requireTestingAuthentication(item, isPresented: isPresented, authenticate: authenticate)
-        guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
-        guard item.canAllow, handoff.secondsRemaining > 0 else { throw TestingApprovalError.expired }
-        authorizedTestingHandoff = (handoff, expected, false)
-        onAuthorized()
-    }
-
-    func claimTestingHandoff(_ handoff: AppTestingHandoff) -> Bool {
-        guard let approved = authorizedTestingHandoff, !approved.launched,
-              approved.handoff == handoff, approved.generation == generation,
-              handoff.macID == testingMacID, handoff.secondsRemaining > 0, handoff.approval?.canAllow == true else { return false }
-        authorizedTestingHandoff?.launched = true
-        return true
+    private func requireTestingRunner(_ item: AppTestingRequest, mac: PairedMac, revision: UInt64) async throws {
+        let url = mac.baseURL.appending(path: "api/app-testing/\(item.id)").appending(queryItems: [
+            .init(name: "deviceId", value: deviceId), .init(name: "runnerMinutes", value: String(item.minutes ?? 10)),
+        ])
+        let data = try await request(url: url, method: "GET", body: nil, mac: mac, timeout: 17)
+        struct Envelope: Decodable { let macID: String; let outcome: String }
+        let value = try JSONDecoder().decode(Envelope.self, from: data)
+        guard isCurrent(mac, revision), value.macID == testingMacID else { throw URLError(.badServerResponse) }
+        if value.outcome == "runner-preparation-required" { throw TestingApprovalError.runnerPreparationRequired }
+        if value.outcome == "runner-duration-mismatch" { throw TestingApprovalError.runnerDurationMismatch }
+        guard value.outcome == "runner-ready" else { throw URLError(.badServerResponse) }
     }
 
     func approveTesting(
         _ item: AppTestingRequest,
         macID: String?,
         retry: Bool = false,
-        handoff: AppTestingHandoff? = nil,
         isPresented: () -> Bool,
         authenticate: (String) async throws -> Bool = ActivityCenter.authenticateTesting,
         progress: (TestingApprovalStage) -> Void
@@ -528,29 +517,21 @@ final class ActivityCenter: ObservableObject {
         try Task.checkCancellation()
         guard current.canAllow else { throw TestingApprovalError.expired }
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
-        let authenticatedBeforeLaunch = handoff.map { consumeTestingHandoff($0, for: current, macID: macID) } ?? false
-        if !authenticatedBeforeLaunch {
-            guard handoff == nil || retry else { throw TestingApprovalError.handoffAuthorizationLost }
+        progress(.checking)
+        try await requireTestingRunner(current, mac: mac, revision: expected)
+        if !(retry && testingAuthorization?.item == current && testingAuthorization?.generation == expected) {
             progress(.authenticating)
             try await requireTestingAuthentication(current, isPresented: isPresented, authenticate: authenticate)
+            testingAuthorization = (current, expected)
         }
         try Task.checkCancellation()
         guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
         guard current.canAllow else { throw TestingApprovalError.expired }
+        guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.sending)
         try await respondToTesting(current, action: "approve", mac: mac, revision: expected)
+        testingAuthorization = nil
         return current
-    }
-
-    private func consumeTestingHandoff(_ handoff: AppTestingHandoff, for item: AppTestingRequest, macID: String) -> Bool {
-        guard let readyAt = handoff.runnerReturnedAt, let approved = authorizedTestingHandoff,
-              approved.launched, approved.generation == generation, approved.handoff.attempt == handoff.attempt,
-              approved.handoff.macID == macID, approved.handoff.approval == item, handoff.approval == item,
-              readyAt >= approved.handoff.startedAt,
-              readyAt.timeIntervalSince(approved.handoff.startedAt) <= AppTestingHandoff.lifetime,
-              approved.handoff.secondsRemaining > 0 else { return false }
-        authorizedTestingHandoff = nil
-        return true
     }
 
     private func requireTestingAuthentication(
@@ -561,6 +542,8 @@ final class ActivityCenter: ObservableObject {
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         do {
             guard try await authenticate(item.name) else { throw TestingApprovalError.authenticationFailed }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let error as LAError where !isPresented() && [.appCancel, .systemCancel, .notInteractive].contains(error.code) {
             throw TestingApprovalError.presentationInactive
         } catch { throw TestingApprovalError.authenticationFailed }

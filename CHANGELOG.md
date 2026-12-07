@@ -4,6 +4,12 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.22
+
+- Give the running Debug app time to finish its identity handshake, and report the exact app context check that failed with expected and observed values.
+- Keep ready builds visible in Swift Sim without sending an install alert while the Mac handles delivery.
+- Keep testing approval in Swift Sim when the runner is ready. Prepare a cold runner before asking for approval.
+
 ## 0.6.21 - 2026-12-01
 
 - Install finished iPhone builds over the Mac's private Tailscale route when Cloudflare refuses the temporary link.

@@ -16,7 +16,7 @@ import { MANAGED_DELIVERY_RETRY, MANAGED_DELIVERY_UNAVAILABLE } from "./managedD
 
 const activeDeliveries = new Map();
 
-export async function deliverChange({ files = [], project = "", workspace = "", host = "", scheme = "", build = {}, liveOnly = false, queueLive = (input) => liveDeliveryService().enqueue(input), buildDevice, installBuild, runtimeCheck, verbose = false, now = () => Date.now(), sourceContext, lastLiveRecord = latestLiveRecord } = {}) {
+export async function deliverChange({ files = [], project = "", workspace = "", host = "", scheme = "", build = {}, liveOnly = false, queueLive = (input) => liveDeliveryService().enqueue(input), buildDevice, installBuild, installLinkReady, runtimeCheck, verbose = false, now = () => Date.now(), sourceContext, lastLiveRecord = latestLiveRecord } = {}) {
   if (!Array.isArray(files) || files.length === 0) return failedEnvelope("INVALID_EDIT_SET", "Pass at least one before/after file pair.");
   try { files = materializeDeliveryFiles(files); } catch (error) { return failedEnvelope("INVALID_EDIT_SET", safeError(error)); }
   if (files.some(file => file.beforeSource === undefined && !file.beforePath)) {
@@ -35,7 +35,7 @@ export async function deliverChange({ files = [], project = "", workspace = "", 
   const previousFailure = (project || workspace) && scheme ? priorFailure(lastLiveRecord(project || workspace, scheme)) : null;
   const key = createHash("sha256").update(JSON.stringify({ files, project, workspace, host, scheme, build, liveOnly, automaticInstall: typeof installBuild === "function" })).digest("hex");
   if (activeDeliveries.has(key)) return activeDeliveries.get(key);
-  const promise = deliverOnce({ files, project, workspace, host, scheme, build, liveOnly, queueLive, buildDevice, installBuild, runtimeCheck, verbose, now }).catch((error) => failedEnvelope("DELIVERY_FAILED", safeError(error)));
+  const promise = deliverOnce({ files, project, workspace, host, scheme, build, liveOnly, queueLive, buildDevice, installBuild, installLinkReady, runtimeCheck, verbose, now }).catch((error) => failedEnvelope("DELIVERY_FAILED", safeError(error)));
   activeDeliveries.set(key, promise);
   try {
     const result = await promise;
@@ -93,7 +93,7 @@ function resolveBeforeSources(files, { manifest, scope, queue }, now) {
   });
 }
 
-async function deliverOnce({ files, project, workspace, host, scheme, build, liveOnly, queueLive, buildDevice, installBuild, runtimeCheck, verbose, now }) {
+async function deliverOnce({ files, project, workspace, host, scheme, build, liveOnly, queueLive, buildDevice, installBuild, installLinkReady, runtimeCheck, verbose, now }) {
   const startedAt = now();
   let change;
   try { change = classifyEditSet({ files, allowAdditive: true }); }
@@ -111,7 +111,7 @@ async function deliverOnce({ files, project, workspace, host, scheme, build, liv
     const explanation = rebuildExplanation(change);
     if (liveOnly) return finish(deliveryEnvelope({ outcome: "needs-user-action", message: "This edit needs a signed build. No build was started because live-only delivery was requested.", reasonCode: change.reasonCode, error: { code: "REBUILD_REQUIRED", message: explanation.message }, ...diagnostics(verbose, { action: "requires-build", reasonCode: change.reasonCode, changes: explanation.changes }) }), !verbose);
     if (typeof buildDevice !== "function") return failedEnvelope("BUILD_ADAPTER_MISSING", "Swift Sim could not start the signed build workflow.");
-    return finish(await fallback({ buildDevice, installBuild, build, project, workspace, scheme, change, reasonCode: change.reasonCode, rebuildReason: explanation.message, startedAt, now, verbose, diagnostic: { action: "build-device", reasonCode: change.reasonCode, changes: explanation.changes } }), !verbose);
+    return finish(await fallback({ buildDevice, installBuild, installLinkReady, build, project, workspace, scheme, change, reasonCode: change.reasonCode, rebuildReason: explanation.message, startedAt, now, verbose, diagnostic: { action: "build-device", reasonCode: change.reasonCode, changes: explanation.changes } }), !verbose);
   }
   if (health.queueReady === false) return finish(deliveryEnvelope({ outcome: "needs-user-action", message: "The running helper needs the durable-delivery update. Restart it with the matching Swift Sim installation; no build was started.", reasonCode: "HELPER_UPDATE_REQUIRED", error: { code: "HELPER_UPDATE_REQUIRED", message: "The helper does not advertise durable live delivery." } }), !verbose);
   try {
@@ -129,7 +129,7 @@ async function deliverOnce({ files, project, workspace, host, scheme, build, liv
   }
 }
 
-async function fallback({ buildDevice, installBuild, build, project, workspace, scheme, change, reasonCode, rebuildReason, startedAt, now, verbose = false, diagnostic = undefined }) {
+async function fallback({ buildDevice, installBuild, installLinkReady, build, project, workspace, scheme, change, reasonCode, rebuildReason, startedAt, now, verbose = false, diagnostic = undefined }) {
   let built;
   try { built = await buildDevice({ ...build, project, workspace, scheme, change }); } catch (error) {
     if (error?.code === "BUILD_INPUTS_CHANGED") return deliveryEnvelope({ outcome: "needs-user-action",
@@ -178,6 +178,7 @@ async function fallback({ buildDevice, installBuild, build, project, workspace, 
   }
   const link = installDelivery(built);
   if (!link) return deliveryEnvelope({ outcome: "failed", message: "The signed build finished without a usable Swift Sim install link.", reasonCode: "INSTALL_LINK_MISSING", error: { code: "INSTALL_LINK_MISSING", message: "The signed build did not return a universal install link." }, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
+  try { await installLinkReady?.(built.id); } catch { /* The verified link remains available. */ }
   const warnings = Array.isArray(built?.signing?.warnings) ? built.signing.warnings.filter(Boolean).slice(0, 3) : [];
   return deliveryEnvelope({ outcome: "install-link-ready", message: (installGuidance || "This change needs a new signed build.") + liveNotice, reasonCode, rebuildReason, notification: built.notification, delivery: link, warning: warnings.length ? { code: "SIGNING_WARNING", message: warnings.join(" ").slice(0, 600) } : undefined, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
 }

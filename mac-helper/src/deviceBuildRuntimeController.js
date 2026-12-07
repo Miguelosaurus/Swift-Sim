@@ -45,6 +45,7 @@ const ANNOUNCEMENT_FAILURE_CODES = new Set([
  *   installTTLMinutes?: unknown,
  *   ttlMinutes?: unknown,
  *   preserveData?: boolean,
+ *   installAlertRequested?: boolean,
  *   buildSettings?: unknown[],
  *   allowProvisioningUpdates?: boolean,
  *   control?: BuildControl,
@@ -174,6 +175,8 @@ export function createDeviceBuildRuntimeController(dependencies) {
       ttlMinutes: values["ttl-minutes"],
       preserveData: !values["replace-app-data"],
     });
+    if (typeof values["notify-install"] === "boolean")
+      build.installAlertRequested = values["notify-install"];
     build.buildSettings = Array.isArray(values["build-setting"]) ? values["build-setting"] : [];
     build.allowProvisioningUpdates = Boolean(values["allow-provisioning-updates"]);
     dependencies.store.save(build);

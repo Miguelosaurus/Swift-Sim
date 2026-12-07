@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "1.98.16-swiftsim.3",
+  "version": "1.98.16-swiftsim.4",
   "upstreamRevision": "c1e4268859ba858d1579f7b846a56cb40641b7f6",
   "sourceURL": "https://codeload.github.com/OpenMinis/iCTRL/tar.gz/c1e4268859ba858d1579f7b846a56cb40641b7f6",
   "sourceSHA256": "04fe874ce0cc79deddeab80ec3715a208118f31d8211379c78293e91f2190a21",
@@ -10,10 +10,10 @@
   "license": "Apache-2.0",
   "assets": {
     "BuildHost.swift": "53795923650779a46283f326b7f0440bc207901d7655a53d0657d8e1b7aa9396",
-    "README.md": "d9157d66d261954607eb31991eb61ef4fabf6f3bc63c4ece81308b4b53503fea",
+    "README.md": "da50c0c233c809d7b276b5295959f6a74241b2ccc7e3cb6113b6424a6b137dec",
     "SwiftSimTesting.xcodeproj/project.pbxproj": "98644eee262d42c035d95be4c177777703199925df04a5a755746fb62a8bfce9",
     "SwiftSimTesting.xcodeproj/xcshareddata/xcschemes/SwiftSimTesting.xcscheme": "a890d61931882a29d1716ca1cf17dca08201b04827ed40e00f1026389822fc7a",
     "SwiftSimTestingLifetime.swift": "d2042e176fe6db8301918b7afa63933bce1a74b5b2f5a90e96af23b74d388c5c",
-    "lifetime.patch": "1dbd4f6e972d5822f5816e6e628363b2f1b05724a7792da286ac5cfacb786744"
+    "lifetime.patch": "9521694d76ffdb6cb78c250b1a8770c3ed8eeddb9f317fc1391b8976385a3fe0"
   }
 }
