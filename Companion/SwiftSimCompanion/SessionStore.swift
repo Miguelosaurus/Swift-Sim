@@ -106,6 +106,7 @@ final class SessionStore: ObservableObject {
     private var keyboardTail: Task<Void, Never>?
     private var libraryActionDismissTask: Task<Void, Never>?
     private var installHandoff: (id: UUID, build: DeviceBuildSession, viewRevision: UInt64)?
+    private var installHandoffDeadline: Date = .distantPast
     private var currentSourceBuildRequestKeys: [String: String] = [:]
     private var pairingRevision: UInt64 = 0
     private var pairingAttemptRevision: UInt64 = 0
@@ -508,8 +509,15 @@ final class SessionStore: ObservableObject {
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
             ), pairingRevision == pairingSnapshot else { return }
-            deviceBuildLoadError = error.localizedDescription
+            recordBuildStatusError(error)
         }
+    }
+
+    func recordBuildStatusError(_ error: Error, now: Date = Date()) {
+        // iOS can interrupt this refresh while it takes over the installer,
+        // especially when the app being replaced is Swift Sim itself.
+        guard !isStartingInstallation, now >= installHandoffDeadline else { return }
+        deviceBuildLoadError = error.localizedDescription
     }
 
     func refreshAppState() async {
@@ -589,6 +597,7 @@ final class SessionStore: ObservableObject {
         installHandoff = (id, build, deviceBuildViewRevision)
         isStartingInstallation = true
         deviceBuildActionMessage = nil
+        deviceBuildLoadError = nil
         return id
     }
 
@@ -603,6 +612,7 @@ final class SessionStore: ObservableObject {
             return false
         }
         // Opening the URL is a request, never proof of installation.
+        installHandoffDeadline = Date().addingTimeInterval(30)
         updateManagedBuild(attempt.build.id) { $0.markingInstallRequested() }
         deviceBuildStatus = deviceBuildStatus?.markingInstallRequested()
         deviceBuildActionMessage = "Install requested. Approve the iOS prompt, then return here to check."
@@ -611,6 +621,7 @@ final class SessionStore: ObservableObject {
 
     private func invalidateInstallHandoff() {
         installHandoff = nil
+        installHandoffDeadline = .distantPast
         isStartingInstallation = false
     }
 

@@ -9,6 +9,7 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 - Give the running Debug app time to finish its identity handshake, and report the exact app context check that failed with expected and observed values.
 - Keep ready builds visible in Swift Sim without sending an install alert while the Mac handles delivery.
 - Show the build failure reason when an alert is delivered or opened in Swift Sim.
+- Keep the iOS installer handoff visible when a background status check briefly loses its connection.
 - Keep testing approval in Swift Sim when the runner is ready. Prepare a cold runner before asking for approval.
 
 ## 0.6.21 - 2026-12-01
