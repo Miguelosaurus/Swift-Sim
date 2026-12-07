@@ -20,11 +20,16 @@
 +        }
 +
 +
-@@ -689,0 +698,8 @@
+@@ -689,0 +698,13 @@
 +        }
 +
-+        if callbackURL.scheme?.lowercased() == "swift-sim",
-+           callbackURL.host?.lowercased() == "app-testing",
++        let swiftSimHandoff = callbackURL.scheme?.lowercased() == "swift-sim" && callbackURL.host?.lowercased() == "app-testing"
++        if swiftSimHandoff, !waitUntilTestable(timeout: 30) {
++            Self.logBuffer.append("Swift Sim return deferred while UI Automation is unavailable")
++            return
++        }
++
++        if swiftSimHandoff,
 +           items.filter({ $0.name == "swiftSimMinutes" }).count == 1,
 +           let raw = items.first(where: { $0.name == "swiftSimMinutes" })?.value,
 +           let minutes = Int(raw) {

@@ -14,6 +14,6 @@
     "SwiftSimTesting.xcodeproj/project.pbxproj": "98644eee262d42c035d95be4c177777703199925df04a5a755746fb62a8bfce9",
     "SwiftSimTesting.xcodeproj/xcshareddata/xcschemes/SwiftSimTesting.xcscheme": "a890d61931882a29d1716ca1cf17dca08201b04827ed40e00f1026389822fc7a",
     "SwiftSimTestingLifetime.swift": "d2042e176fe6db8301918b7afa63933bce1a74b5b2f5a90e96af23b74d388c5c",
-    "lifetime.patch": "9521694d76ffdb6cb78c250b1a8770c3ed8eeddb9f317fc1391b8976385a3fe0"
+    "lifetime.patch": "fd58b39931b629237e185ca6be4af2083509296b49f45a725c69610b0049d026"
   }
 }
