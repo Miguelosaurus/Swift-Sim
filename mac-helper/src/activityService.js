@@ -3,6 +3,7 @@ import { activityEventId, safeActivityLaunchURL } from "./activityStore.js";
 import { createApnsProvider } from "./apnsProvider.js";
 import { isAbsolute, join, resolve } from "node:path";
 import { normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
+import { buildFailureNotice } from "./buildFailure.js";
 
 const LIVE_PENDING = new Set(["queued", "compiling", "waiting-for-device", "waiting-for-foreground", "applying", "applied"]);
 const BUILD_PENDING = new Set(["queued", "validating", "preparing", "archiving", "building", "exporting", "delivering"]);
@@ -138,7 +139,7 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     const base = { appId: build.appId || build.app?.identity, intentAt: parseTime(build.createdAt, time), buildId: build.id, ...(targetAppName ? { targetAppName } : {}), time, state: String(build.state || "unknown") };
     const install = installations.get(build.id);
     if (BUILD_PENDING.has(build.state)) add(`build:${build.id}`, { ...base, kind: "queued", title: title("Building update"), message: "Your Mac is building a new version. We'll let you know when it's ready to install.", notify: false });
-    else if (build.state === "failed") add(`build:${build.id}`, { ...base, kind: "attention", title: title("Build couldn't finish"), message: "Your Mac couldn't finish this build. Open Swift Sim for details." });
+    else if (build.state === "failed") add(`build:${build.id}`, { ...base, kind: "attention", title: title("Build couldn't finish"), message: buildFailureNotice(build.logs?.at(-1)).message });
     else if (build.state === "ready" && ["verified","launch-confirmed"].includes(build.installation?.state)) add(`build:${build.id}`, { ...base, kind: "queued", state: "installed", deliveryCode: "BUILD_INSTALLED", deliveryAction: "none", title: title("Installed"), message: "This version was confirmed installed on your iPhone.", notify: false });
     else if (build.state === "ready" && ["unavailable","unconfirmed"].includes(install?.state)) add(`build:${build.id}`, { ...base, kind: "attention", state: "uncertain", deliveryCode: "UNCONFIRMED", deliveryAction: "check-status", title: title("Check installation status"), message: install.state === "unconfirmed" ? "The installation may have started. Ask your agent to check the existing request before trying again." : "Swift Sim couldn't read this installation's status. Ask your agent to check your Mac." });
     else if (build.state === "ready" && build.origin === "xcode") add(`build:${build.id}`, { ...base, kind: "queued", state: "recorded", deliveryCode: "BUILT_IN_XCODE", deliveryAction: "none", title: title("Built in Xcode"), message: "Awaiting confirmation from this exact app build.", notify: false });
