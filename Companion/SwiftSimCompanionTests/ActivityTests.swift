@@ -186,6 +186,39 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testTestingReadinessDistinguishesOldHelpersAndExpiredRequests() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        var outcome = "request-pending"
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            XCTAssertNotEqual(request.httpMethod, "POST")
+            if request.url?.query()?.contains("runnerMinutes=60") == true {
+                return (Data(#"{"macID":"installation-one","outcome":"\#(outcome)"}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 60)
+        let authenticate: (String) async throws -> Bool = { _ in
+            XCTFail("Approval must wait for an explicit runner readiness receipt")
+            return true
+        }
+
+        do {
+            _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: authenticate) { _ in }
+            XCTFail("A legacy status response needs the Mac helper update")
+        } catch ActivityCenter.TestingApprovalError.helperUpdateRequired {}
+
+        outcome = "no-pending-request"
+        do {
+            _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: authenticate) { _ in }
+            XCTFail("The Mac no longer has this request")
+        } catch ActivityCenter.TestingApprovalError.expired {}
+    }
+
+    @MainActor
     func testColdTestingPreparesBeforeAuthenticationAndRetriesApprovalWithoutReprompting() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }

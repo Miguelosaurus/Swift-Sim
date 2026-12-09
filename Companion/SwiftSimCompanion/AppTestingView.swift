@@ -390,6 +390,9 @@ struct AppTestingView: View {
                 request = result
                 clearHandoff()
                 message = "Approved testing for \(result.name) for \(result.minutes ?? 10) minutes."
+            } catch ActivityCenter.TestingApprovalError.helperUpdateRequired {
+                approvalToRetry = nil
+                showProblem("Update Swift Sim on your Mac", message: "Run swift-sim update on the paired Mac. Then ask your agent for a new testing request.")
             } catch ActivityCenter.TestingApprovalError.runnerPreparationRequired {
                 approvalToRetry = nil
                 needsRunnerPreparation = true

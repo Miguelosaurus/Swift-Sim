@@ -473,6 +473,7 @@ final class ActivityCenter: ObservableObject {
         case expired
         case authenticationFailed
         case presentationInactive
+        case helperUpdateRequired
         case runnerPreparationRequired
         case runnerDurationMismatch
     }
@@ -490,9 +491,15 @@ final class ActivityCenter: ObservableObject {
         struct Envelope: Decodable { let macID: String; let outcome: String }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
         guard isCurrent(mac, revision), value.macID == testingMacID else { throw URLError(.badServerResponse) }
-        if value.outcome == "runner-preparation-required" { throw TestingApprovalError.runnerPreparationRequired }
-        if value.outcome == "runner-duration-mismatch" { throw TestingApprovalError.runnerDurationMismatch }
-        guard value.outcome == "runner-ready" else { throw URLError(.badServerResponse) }
+        switch value.outcome {
+        case "runner-ready": return
+        // The old helper ignores runnerMinutes and returns ordinary request status.
+        case "request-pending": throw TestingApprovalError.helperUpdateRequired
+        case "no-pending-request", "request-closed", "request-cancelled": throw TestingApprovalError.expired
+        case "runner-preparation-required": throw TestingApprovalError.runnerPreparationRequired
+        case "runner-duration-mismatch": throw TestingApprovalError.runnerDurationMismatch
+        default: throw URLError(.badServerResponse)
+        }
     }
 
     func approveTesting(

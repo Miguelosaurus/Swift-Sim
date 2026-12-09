@@ -142,6 +142,11 @@ apply to the next launch, not an active session. Updating normal Swift
 Sim pairing invalidates unused requests; the testing runner's separate client
 authorization is managed on the runner itself.
 
+Update Swift Sim on the paired Mac before installing Companion 0.6.22.
+The approval flow in this build needs a runner-readiness receipt from the
+0.6.22 Mac helper. A connected 0.6.21 helper can display the request but cannot
+complete that check. After updating the helper, ask for a new request.
+
 Update the optional runner to 1.98.16-swiftsim.4 to keep the cold-start iOS
 prompt in the foreground until startup finishes.
 
