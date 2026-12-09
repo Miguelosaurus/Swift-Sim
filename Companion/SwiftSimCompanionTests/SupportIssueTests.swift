@@ -55,7 +55,7 @@ final class SupportIssueTests: XCTestCase {
         let json = #"{"id":"event-1","sequence":1,"kind":"attention","title":"Internal failure","message":"Failed at https://mac.example/secret-path?token=secret","createdAt":"2026-11-09T12:00:00Z","state":"failed","buildId":"build-1","requestId":"request-1","revision":2,"targetAppName":"Zenics","launchURL":"zenics://private-secret"}"#
         let event = try JSONDecoder().decode(ActivityEvent.self, from: Data(json.utf8))
         let issue = event.supportIssue
-        XCTAssertEqual(issue.title, "Update needs attention")
+        XCTAssertEqual(issue.title, "Internal failure", "the alert keeps the helper’s specific title")
         XCTAssertFalse(issue.message.contains("https"))
         XCTAssertTrue(issue.message.hasPrefix("Failed at"), "the helper's reason is shown, with private links removed")
         for value in ["event-1", "build-1", "request-1", "Zenics"] { XCTAssertTrue(issue.report.contains(value)) }
