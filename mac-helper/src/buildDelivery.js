@@ -26,7 +26,7 @@ export async function deliverSavedBuild({ buildID, project, workspace, scheme, d
     || (scheme && scheme !== build.scheme)) return { state: "blocked", code: "INSTALL_SCOPE_REQUIRED" };
   const result = await installSavedBuild(build, { buildID, project, workspace, scheme, device, status, showDevices,
     readBuild, saveVerification, direct, prompt, foregroundFence, maintain, store });
-  if (!status && result.nextAction === "open-swift-sim") {
+  if (!status && ["open-swift-sim", "open-app"].includes(result.nextAction)) {
     try { store?.requestInstallAlert(buildID); } catch { /* Preserve the install guidance if activity storage is unavailable. */ }
   }
   return { ...result, ...(build.notification ? { notification: build.notification } : {}) };

@@ -422,11 +422,64 @@ test("stale waiting request for a launch-confirmed build is cancelled via engine
   assert.equal(f.calls.filter(req => req.operation === "enqueue").length, 2);
 });
 
+test("older waiting request installed via Companion without launch receipt is superseded for same app and device, and waiting triggers notifyInstall", async () => {
+  const olderID = "44444444-4444-4444-4444-444444444444";
+  const f = fixture();
+  f.build.createdAt = new Date(500_000).toISOString();
+  const notified = [];
+  f.options.notifyInstall = id => notified.push(id);
+  const olderCompanionInstall = {
+    ...f.build,
+    id: olderID,
+    createdAt: new Date(400_000).toISOString(),
+    app: { ...f.build.app, build: "4.5" },
+    installation: { state: "requested" },
+    ipaTransfer: { state: "completed", completedDeviceUDID: "device-a" },
+  };
+  let cancelled = false;
+  f.options.readDeviceBinding = () => ({ boundDevice: "device-a", entryDevices: new Map() });
+  f.options.readBuild = async value => value === olderID ? structuredClone(olderCompanionInstall) : structuredClone(f.build);
+  f.options.readJournal = async () => [{ id: olderID, state: "waiting", selector: identity, expiresAt: 1500 }];
+  const original = f.options.control;
+  f.options.control = async req => {
+    if (req.operation === "cancel" && req.build_id === olderID) {
+      f.calls.push(req);
+      cancelled = true;
+      return { success: true, data: { build_id: olderID, state: "cancelled", expires_at: 1500, installed: false, requires_ios_confirmation: true } };
+    }
+    if (req.operation === "enqueue" && !cancelled) {
+      f.calls.push(req);
+      return { success: false, error: "INSTALL_REQUEST_CONFLICT" };
+    }
+    return original(req);
+  };
+  const result = await requestAppInstall(f.options);
+  assert.equal(result.state, "waiting");
+  assert.deepEqual(notified, [id]);
+  assert.ok(f.calls.some(req => req.operation === "cancel" && req.build_id === olderID));
+
+  // Same older build on a DIFFERENT device must never be auto-cancelled.
+  const otherDevice = fixture();
+  otherDevice.build.createdAt = new Date(500_000).toISOString();
+  otherDevice.options.readDeviceBinding = () => ({ boundDevice: "device-b", entryDevices: new Map() });
+  otherDevice.options.readBuild = async value => value === olderID ? structuredClone(olderCompanionInstall) : structuredClone(otherDevice.build);
+  otherDevice.options.readJournal = async () => [{ id: olderID, state: "waiting", selector: identity, expiresAt: 1500 }];
+  const origOther = otherDevice.options.control;
+  otherDevice.options.control = async req => req.operation === "enqueue"
+    ? (otherDevice.calls.push(req), { success: false, error: "INSTALL_REQUEST_CONFLICT" })
+    : origOther(req);
+  const refused = await requestAppInstall(otherDevice.options);
+  assert.equal(refused.code, "INSTALL_REQUEST_CONFLICT");
+  assert.equal(refused.conflictingBuildID, olderID);
+  assert.ok(!otherDevice.calls.some(req => req.operation === "cancel"));
+});
+
 test("genuine waiting or handed-off conflict is never auto-cancelled and reports actionable details", async () => {
-  for (const state of ["waiting", "opening", "unconfirmed"]) {
+  for (const state of ["waiting", "opening", "prompt-requested", "unconfirmed"]) {
     const otherID = "33333333-3333-3333-3333-333333333333";
     const f = fixture();
-    const pendingOther = { ...f.build, id: otherID, app: { ...f.build.app, build: "6" }, installation: { state: "requested" } };
+    f.build.createdAt = new Date(400_000).toISOString();
+    const pendingOther = { ...f.build, id: otherID, createdAt: new Date(500_000).toISOString(), app: { ...f.build.app, build: "6" }, installation: { state: "requested" } };
     f.options.readBuild = async value => value === otherID ? structuredClone(pendingOther) : structuredClone(f.build);
     f.options.readJournal = async () => [{ id: otherID, state, selector: identity, expiresAt: 1800 }];
     const original = f.options.control;

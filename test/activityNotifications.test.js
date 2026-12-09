@@ -536,3 +536,29 @@ test("CLI builds are discoverable while native delivery is pending and alert onl
     assert.deepEqual(f.sent.map(input => input.payload.buildId), [fallback.id]);
   } finally { await f.service.stop(); f.cleanup(); }
 });
+
+test("waiting foreground install request alerts phone as build-ready while handed-off prompts stay quiet", async () => {
+  const f = fixture();
+  let builds = [];
+  let installations = new Map();
+  const service = createActivityService({
+    store: f.store, provider: f.provider, now: f.now,
+    getPairing: () => ({ epoch: sha("pairing-one"), installationId: "test-mac" }),
+    listBuilds: () => builds,
+    readInstallPresentations: () => installations,
+  });
+  try {
+    await service.runOnce();
+    await f.register();
+    f.advance();
+    builds = [f.build("waiting-build"), f.build("opening-build")];
+    installations = new Map([
+      ["waiting-build", { state: "waiting" }],
+      ["opening-build", { state: "opening" }],
+    ]);
+    await service.runOnce();
+    assert.equal(service.feed().events.find(e => e.buildId === "waiting-build")?.kind, "build-ready");
+    assert.equal(service.feed().events.find(e => e.buildId === "opening-build")?.kind, "queued");
+    assert.deepEqual(f.sent.map(input => input.payload.buildId), ["waiting-build"]);
+  } finally { await service.stop(); f.cleanup(); }
+});

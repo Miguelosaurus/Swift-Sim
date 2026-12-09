@@ -383,6 +383,7 @@ async function runDeliveryDeviceBuild(input, { notifyInstall = false } = {}) {
   if (input["allow-provisioning-updates"]) helperArgs.push("--allow-provisioning-updates");
   if (input["replace-app-data"]) helperArgs.push("--replace-app-data");
   if (notifyInstall) helperArgs.push("--notify-install");
+  else helperArgs.push("--defer-install-alert");
   const result = spawnSync(process.execPath, [helperEntryPath, ...helperArgs], { encoding: "utf8", env: process.env, maxBuffer: 32 * 1024 * 1024 });
   if (result.status !== 0) {
     const error = new Error(compactError(result) || "The signed Swift Sim build failed.");
@@ -1032,7 +1033,7 @@ Usage:
   swift-sim doctor [--json]       Check install and optional Simulator setup
   swift-sim update                Update Homebrew and detected agent integrations
   swift-sim notifications ...    Configure or inspect Apple push delivery
-  swift-sim build-device ...      Build a signed iPhone install (add --notify-install for a phone alert)
+  swift-sim build-device ...      Build a signed iPhone install
   swift-sim resume-device-build   Finish a preserved Debug build with --build-id
   swift-sim live-status ...       Check remote on-device hot reload readiness
   swift-sim app-context ...       Read Debug context; --elements, --screenshot or --report latest on demand

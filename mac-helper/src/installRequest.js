@@ -14,7 +14,7 @@ const MAX_NATIVE_JOURNAL_BYTES = 1024 * 1024;
 // startup never imports this module or reads/hashes a signed build for it.
 export async function requestAppInstall({ buildID, operation = "enqueue", project, workspace, scheme, device = "",
   cwd = process.cwd(), now = () => Date.now(), readBuild, control, digest = hashArtifact,
-  listBuilds, readDeviceBinding = readNativeDeviceBinding,
+  listBuilds, readDeviceBinding = readNativeDeviceBinding, notifyInstall,
   readJournal = async () => (await import("./buildDelivery.js")).readForegroundJournal(),
   restoreEngine = async (scope, guard) => (await import("./liveReload.js")).restoreStoppedLiveEngine({ ...scope, forInstall: true }, guard),
   offline = async (id, operation) => (await import("./buildDelivery.js")).offlineInstallRequest(id, operation),
@@ -33,6 +33,7 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
       const store = createPhase4ProductionStoreFactories({ deviceMaintenance: false }).createDeviceBuildStore();
       readBuild = value => store.get(value);
       listBuilds ||= () => store.list();
+      notifyInstall ||= value => store.requestInstallAlert(value);
     }
     const build = await readBuild(id);
     if (!build || build.id !== id || build.state !== "ready" || build.signing?.deviceInstallable !== true
@@ -108,7 +109,7 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
       expiresAt: Math.min(Date.parse(build.expiresAt), now() + 2 * 60 * 60 * 1000) / 1000 });
     let enqueued = await request({ action: "install_request", operation: "enqueue", build_id: id, selector, value });
     if (enqueued?.success !== true && enqueued?.error === "INSTALL_REQUEST_CONFLICT") {
-      const resolved = await resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, request });
+      const resolved = await resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, readDeviceContext, request });
       if (resolved.cleared) {
         const fresh = await readBuild(id);
         if (JSON.stringify(binding(fresh)) !== JSON.stringify(binding(build)) || Date.parse(fresh.expiresAt) <= now()) throw failure("INSTALL_BUILD_CHANGED");
@@ -118,7 +119,11 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
         throw conflictFailure(resolved.conflict);
       }
     }
-    return projectResult(enqueued, id, "enqueue", now() / 1000);
+    const projected = projectResult(enqueued, id, "enqueue", now() / 1000);
+    if (projected.state === "waiting") {
+      try { await notifyInstall?.(id); } catch { /* Preserve the queued install receipt if activity storage is unavailable. */ }
+    }
+    return projected;
   } catch (error) {
     const code = error?.code === "RECOVERY_ENGINE_ACTIVE" ? "INSTALL_ENGINE_RECONCILE_REQUIRED"
       : ["SWIFT_SIM_LIVE_ENGINE_BUSY", "SWIFT_SIM_LOCK_BUSY"].includes(error?.code) ? "INSTALL_QUEUE_BUSY"
@@ -262,18 +267,20 @@ export function readNativeDeviceBinding(teamID, bundleIdentifier, root = join(ho
   }
 }
 function failure(code) { return Object.assign(new Error(code), { code }); }
-async function resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, request }) {
+async function resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, readDeviceContext, request }) {
   let entries = [];
   try { entries = (await readJournal()) || []; } catch { return { cleared: false, conflict: null }; }
   const timestamp = now() / 1000;
   const blocking = entries.filter(entry => entry && entry.id !== id && entry.selector?.bundle_id === build.app.bundleIdentifier
     && ((entry.state === "waiting" && entry.expiresAt > timestamp) || ["opening", "prompt-requested", "unconfirmed"].includes(entry.state)));
   if (!blocking.length) return { cleared: false, conflict: null };
+  let deviceContext = {};
+  try { deviceContext = await readDeviceContext(); } catch { deviceContext = {}; }
   const unresolved = [];
   const stale = [];
   for (const entry of blocking) {
     const record = entry.state === "waiting" ? await readBuild(entry.id) : null;
-    if (entry.state === "waiting" && isResolvedWaitingConflict(record, selector, now())) stale.push(entry);
+    if (entry.state === "waiting" && isResolvedWaitingConflict(record, build, selector, now(), deviceContext)) stale.push(entry);
     else unresolved.push(entry);
   }
   if (unresolved.length || !stale.length) return { cleared: false, conflict: unresolved[0] || blocking[0] };
@@ -284,13 +291,24 @@ async function resolveInstallConflict({ id, build, selector, now, readBuild, rea
   }
   return { cleared: true, conflict: null };
 }
-function isResolvedWaitingConflict(record, selector, timestampMs) {
+function isResolvedWaitingConflict(record, targetBuild, selector, timestampMs, deviceContext = {}) {
   if (!record) return false;
   if (["launch-confirmed", "verified"].includes(record.installation?.state)) return true;
   if (record.ipaTransfer?.state === "superseded" || Boolean(record.tokenExpiredAt)) return true;
   if (Number.isFinite(Date.parse(record.expiresAt)) && Date.parse(record.expiresAt) <= timestampMs) return true;
-  return Boolean(record.app?.bundleIdentifier === selector.bundle_id
-    && record.app?.version === selector.bundle_version && record.app?.build === selector.build_number);
+  if (record.app?.bundleIdentifier === selector.bundle_id
+    && record.app?.version === selector.bundle_version && record.app?.build === selector.build_number) return true;
+  const olderCreatedAt = Date.parse(record.createdAt || "");
+  const targetCreatedAt = Date.parse(targetBuild.createdAt || "");
+  if (Number.isFinite(olderCreatedAt) && Number.isFinite(targetCreatedAt) && olderCreatedAt < targetCreatedAt
+    && record.app?.bundleIdentifier === targetBuild.app.bundleIdentifier
+    && record.app?.teamID === targetBuild.app.teamID) {
+    try {
+      const targetDevice = targetDeviceID(targetBuild, deviceContext);
+      if (deviceMatches(record, targetDevice, deviceContext.entryDevices)) return true;
+    } catch { return false; }
+  }
+  return false;
 }
 function conflictFailure(conflict) {
   const error = failure("INSTALL_REQUEST_CONFLICT");
