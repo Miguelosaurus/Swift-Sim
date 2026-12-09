@@ -140,7 +140,7 @@ struct SupportIssueView: View {
 
 extension ActivityEvent {
     var supportIssue: SupportIssue {
-        SupportIssue(title: isAttention ? "Update needs attention" : title,
+        SupportIssue(title: AgentReport.redact(title),
                      message: AgentReport.redact(message),
                      screen: "Activity", context: ["App": targetAppName ?? "not specified", "Event ID": id,
                                                   "Build ID": buildId ?? "none", "Request ID": requestId ?? "none",

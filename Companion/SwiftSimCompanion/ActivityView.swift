@@ -66,8 +66,8 @@ struct ActivityInboxView: View {
                     .foregroundStyle(event.isAttention ? .orange : .blue)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(event.isAttention ? "\(event.targetAppName ?? "Your app") needs attention" : AgentReport.redact(event.title)).font(.headline).foregroundStyle(.primary)
-                    Text(event.isAttention ? "Open for details and help from your agent." : AgentReport.redact(event.message)).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                    Text(AgentReport.redact(event.title)).font(.headline).foregroundStyle(.primary)
+                    Text(AgentReport.redact(event.message)).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                     HStack {
                         Text(event.statusLabel)
                         Spacer()

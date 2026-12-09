@@ -73,6 +73,24 @@ class ControlTests(unittest.TestCase):
         self.fake.calls=[]
         return value['request']['id']
 
+    def test_request_ready_checks_only_the_selected_runners_duration(self):
+        request = self.request()
+        audience = '00000000-0000-4000-8000-000000000001'
+        args = ['request-ready', '--request', request, '--authority', 'a' * 64]
+        self.code('REQUEST_REQUIRED', lambda: self.run_control(*args, '--audience', 'wrong-phone', '--minutes', '10'))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.run_control(*args, '--audience', audience, '--minutes', '30')['outcome'],
+                         'runner-duration-mismatch')
+        self.assertEqual(self.run_control(*args, '--audience', audience, '--minutes', '10')['outcome'], 'runner-ready')
+        self.assertEqual([method for method, _ in self.fake.calls], ['device_info', 'device_info'])
+        with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
+            self.assertEqual(self.run_control(*args, '--audience', audience, '--minutes', '10')['outcome'],
+                             'runner-preparation-required')
+        self.fake.version = '1.98.16-swiftsim.3'
+        self.assertEqual(self.run_control(*args, '--audience', audience, '--minutes', '10')['outcome'], 'runner-ready')
+        self.assertEqual(c.private_read(self.root / 'request.json')['state'], 'pending')
+        self.assertFalse((self.root / 'session.json').exists())
+
     def test_request_requires_exact_phone_approval_before_any_app_input(self):
         request=self.request()
         self.code('APPROVAL_REQUIRED',lambda:self.run_control('open','--app',APP,'--request',request,'--authority','a'*64))

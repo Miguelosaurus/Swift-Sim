@@ -194,11 +194,15 @@ test("build alerts identify their app without replaying unchanged generic histor
   const f = fixture(); try {
     await f.service.runOnce(); await f.register(); f.advance();
     const ready = { ...f.build("companion-update"), app: { name: "Swift Sim" } };
-    const failed = { ...f.build("larply-attempt", "failed"), app: { name: "Larply" }, logs: ["[BUILD_SIGNING_FAILED]"] };
+    const failed = { ...f.build("fixture-attempt", "failed"), app: { name: "Fixture" }, logs: ["[BUILD_STORAGE_INSUFFICIENT] /private/example token=secret"] };
     f.setBuilds([ready, failed]); await f.service.runOnce();
     f.advance(1000); await f.service.runOnce();
-    assert.deepEqual(f.sent.map((input) => input.payload.aps.alert.title).sort(), ["Larply — Build couldn't finish", "Swift Sim — Ready to install"]);
-    assert.equal(f.service.feed().events.find((event) => event.buildId === "larply-attempt").targetAppName, "Larply");
+    assert.deepEqual(f.sent.map((input) => input.payload.aps.alert.title).sort(), ["Fixture — Build couldn't finish", "Swift Sim — Ready to install"]);
+    const failure = f.service.feed().events.find((event) => event.buildId === failed.id);
+    assert.equal(failure.targetAppName, "Fixture");
+    assert.match(failure.message, /not enough free storage/);
+    assert.equal(f.sent.find(input => input.payload.buildId === failed.id).payload.aps.alert.body, failure.message);
+    assert.doesNotMatch(failure.message, /\/private\/|secret|Open Swift Sim/);
 
     const generic = { ...ready, app: {} };
     const previous = activitySnapshotEvents({ builds: [generic], now: f.now() }).observations;
@@ -513,4 +517,22 @@ test("completion refreshes a ready build after an older snapshot finishes saving
     assert.equal(service.feed().events.find(event => event.buildId === "ready-build").kind, "build-ready");
     assert.equal(f.store.snapshot().jobs.length, 1);
   } finally { release(); await older; await completion; await service.stop(); f.cleanup(); }
+});
+
+test("CLI builds are discoverable while native delivery is pending and alert only on link handoff", async () => {
+  const f = fixture();
+  try {
+    await f.service.runOnce(); await f.register(); f.advance();
+    const native = { ...f.build("native-build"), installAlertRequested: false };
+    const fallback = { ...f.build("fallback-build"), installAlertRequested: false };
+    f.setBuilds([native, fallback]);
+    await f.service.runOnce();
+    assert.ok(f.service.feed().events.some(event => event.buildId === native.id));
+    assert.equal(f.sent.length, 0);
+    native.installation = { state: "verified" };
+    fallback.installAlertRequested = true;
+    await f.service.runOnce();
+    await f.service.runOnce();
+    assert.deepEqual(f.sent.map(input => input.payload.buildId), [fallback.id]);
+  } finally { await f.service.stop(); f.cleanup(); }
 });

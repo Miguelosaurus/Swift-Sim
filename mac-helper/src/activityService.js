@@ -3,6 +3,7 @@ import { activityEventId, safeActivityLaunchURL } from "./activityStore.js";
 import { createApnsProvider } from "./apnsProvider.js";
 import { isAbsolute, join, resolve } from "node:path";
 import { normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
+import { buildFailureNotice } from "./buildFailure.js";
 
 const LIVE_PENDING = new Set(["queued", "compiling", "waiting-for-device", "waiting-for-foreground", "applying", "applied"]);
 const BUILD_PENDING = new Set(["queued", "validating", "preparing", "archiving", "building", "exporting", "delivering"]);
@@ -109,7 +110,7 @@ export function createActivityService({ store, provider = createApnsProvider(), 
 export function activityBuildView(state) {
   return [...state.builds.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(build => ({
     id: build.id, origin: build.origin, appId: build.app?.identity, state: build.state, createdAt: build.createdAt, updatedAt: build.updatedAt,
-    configuration: build.configuration, remoteBaseUrl: build.remoteBaseUrl,
+    configuration: build.configuration, remoteBaseUrl: build.remoteBaseUrl, installAlertRequested: build.installAlertRequested,
     tokenExpiredAt: build.tokenExpiredAt, expiresAt: build.expiresAt,
     app: { identity: build.app?.identity, teamID: build.app?.teamID, name: build.app?.name, bundleIdentifier: build.app?.bundleIdentifier, version: build.app?.version, build: build.app?.build },
     artifacts: { ipaPath: build.artifacts?.ipaPath },
@@ -138,14 +139,16 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     const base = { appId: build.appId || build.app?.identity, intentAt: parseTime(build.createdAt, time), buildId: build.id, ...(targetAppName ? { targetAppName } : {}), time, state: String(build.state || "unknown") };
     const install = installations.get(build.id);
     if (BUILD_PENDING.has(build.state)) add(`build:${build.id}`, { ...base, kind: "queued", title: title("Building update"), message: "Your Mac is building a new version. We'll let you know when it's ready to install.", notify: false });
-    else if (build.state === "failed") add(`build:${build.id}`, { ...base, kind: "attention", title: title("Build couldn't finish"), message: "Your Mac couldn't finish this build. Open Swift Sim for details." });
+    else if (build.state === "failed") add(`build:${build.id}`, { ...base, kind: "attention", title: title("Build couldn't finish"), message: buildFailureNotice(build.logs?.at(-1)).message });
     else if (build.state === "ready" && ["verified","launch-confirmed"].includes(build.installation?.state)) add(`build:${build.id}`, { ...base, kind: "queued", state: "installed", deliveryCode: "BUILD_INSTALLED", deliveryAction: "none", title: title("Installed"), message: "This version was confirmed installed on your iPhone.", notify: false });
     else if (build.state === "ready" && ["unavailable","unconfirmed"].includes(install?.state)) add(`build:${build.id}`, { ...base, kind: "attention", state: "uncertain", deliveryCode: "UNCONFIRMED", deliveryAction: "check-status", title: title("Check installation status"), message: install.state === "unconfirmed" ? "The installation may have started. Ask your agent to check the existing request before trying again." : "Swift Sim couldn't read this installation's status. Ask your agent to check your Mac." });
     else if (build.state === "ready" && build.origin === "xcode") add(`build:${build.id}`, { ...base, kind: "queued", state: "recorded", deliveryCode: "BUILT_IN_XCODE", deliveryAction: "none", title: title("Built in Xcode"), message: "Awaiting confirmation from this exact app build.", notify: false });
     else if (build.state === "ready" && ["cancelled","rejected","expired"].includes(install?.state)) add(`build:${build.id}`, { ...base, kind: "queued", state: install.state, deliveryCode: install.state === "expired" ? "EXPIRED" : "INSTALL_CANCELLED", deliveryAction: "open-swift-sim", title: title(install.state === "expired" ? "Update expired" : "Installation stopped"), message: "Open this app's history in Swift Sim to check its latest install options.", notify: false });
     else if (build.state === "ready" && build.artifacts?.ipaPath && build.remoteBaseUrl && !build.tokenExpiredAt && Date.parse(build.expiresAt || "") > now) {
       const hints = installPresentation(install?.state || (build.installation?.state === "requested" ? "confirming" : ""), targetAppName);
-      add(`build:${build.id}`, { ...base, ...hints, kind: "build-ready", title: title(hints.heading), message: hints.message });
+      const announce = hints.deliveryAction === "open-swift-sim" && build.installAlertRequested !== false;
+      add(`build:${build.id}`, { ...base, ...hints, kind: announce ? "build-ready" : "queued",
+        title: title(hints.heading), message: hints.message, notify: announce });
     }
     else if (build.state === "ready") add(`build:${build.id}`, { ...base, state: build.tokenExpiredAt || (build.expiresAt && Date.parse(build.expiresAt) <= now) ? "expired" : "delivering", kind: "queued", title: title(build.tokenExpiredAt || (build.expiresAt && Date.parse(build.expiresAt) <= now) ? "Install link expired" : "Preparing install link"), message: build.tokenExpiredAt || (build.expiresAt && Date.parse(build.expiresAt) <= now) ? "Open this app's history in Swift Sim for the latest install options." : "Your build is complete. Swift Sim is preparing its install link.", notify: false });
     const installation = build.installation;

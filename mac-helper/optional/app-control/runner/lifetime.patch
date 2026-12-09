@@ -1,3 +1,13 @@
+--- a/iCTRLUITests/EarlyURLHook.m
++++ b/iCTRLUITests/EarlyURLHook.m
+@@ -237,5 +237,6 @@
+     // only OBSERVE and log; recovery of a truly-dead bootstrap needs an external
+     // relaunch (see notes in the repo).
+     [self armBootstrapObserver];
+-    [self armEarlyBackgrounding];
++    // Leave XCTest in the foreground until it finishes the system's UI
++    // Automation authorization. The running server owns the return handoff.
+ }
 --- a/iCTRLUITests/iCTRLUITests.swift
 +++ b/iCTRLUITests/iCTRLUITests.swift
 @@ -360,0 +361 @@
@@ -10,11 +20,16 @@
 +        }
 +
 +
-@@ -689,0 +698,8 @@
+@@ -689,0 +698,13 @@
 +        }
 +
-+        if callbackURL.scheme?.lowercased() == "swift-sim",
-+           callbackURL.host?.lowercased() == "app-testing",
++        let swiftSimHandoff = callbackURL.scheme?.lowercased() == "swift-sim" && callbackURL.host?.lowercased() == "app-testing"
++        if swiftSimHandoff, !waitUntilTestable(timeout: 30) {
++            Self.logBuffer.append("Swift Sim return deferred while UI Automation is unavailable")
++            return
++        }
++
++        if swiftSimHandoff,
 +           items.filter({ $0.name == "swiftSimMinutes" }).count == 1,
 +           let raw = items.first(where: { $0.name == "swiftSimMinutes" })?.value,
 +           let minutes = Int(raw) {
@@ -37,7 +52,7 @@
 +++ b/iCTRLKit/RPCMethod.swift
 @@ -380 +380 @@
 -    static let serverVersion = "1.98.16"
-+    static let serverVersion = "1.98.16-swiftsim.3"
++    static let serverVersion = "1.98.16-swiftsim.4"
 @@ -399,0 +400,3 @@
 +        "swift_sim_lifetime_v1",
 +        "swift_sim_duration_v1",

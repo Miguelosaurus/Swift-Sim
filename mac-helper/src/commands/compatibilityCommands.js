@@ -183,6 +183,7 @@ function deviceBuildOptions() {
     "build-setting": { type: "string", multiple: true },
     "allow-provisioning-updates": { type: "boolean" },
     "replace-app-data": { type: "boolean" },
+    "notify-install": { type: "boolean" },
   };
 }
 

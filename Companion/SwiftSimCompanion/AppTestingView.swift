@@ -11,8 +11,7 @@ struct AppTestingView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var presentationWindow: UIWindow?
     @State private var pending: AppTestingHandoff?
-    @State private var launchAwaitingAuthentication: AppTestingHandoff?
-    @State private var authenticatedLaunch: AppTestingHandoff?
+    @State private var needsRunnerPreparation = false
     @State private var launching = false
     @State private var approvalStage: ActivityCenter.TestingApprovalStage?
     @State private var approvalTask: Task<Void, Never>?
@@ -23,9 +22,7 @@ struct AppTestingView: View {
     @State private var busy: AppTestingBusy?
     @State private var nextRequest: AppTestingRequest?
     @State private var requestMacID: String?
-    @State private var approvalToRetry: AppTestingHandoff?
-    @State private var restoredApproval: AppTestingHandoff?
-    @State private var restoredLaunchAttempt: UUID?
+    @State private var approvalToRetry: AppTestingRequest?
     @State private var approved = false
     @State private var checkingRequest = true
     @State private var requestLoadFailed = false
@@ -53,7 +50,7 @@ struct AppTestingView: View {
         if requestLoadFailed || approvalToRetry != nil { return "Retry" }
         if requestEnded { return "Test ended" }
         if busy != nil || request?.state == "waiting" { return "Waiting for the active test" }
-        if let request { return request.canAllow ? "Allow testing" : "Test ended" }
+        if let request { return request.canAllow ? (needsRunnerPreparation ? "Prepare testing app" : "Allow testing") : "Test ended" }
         return "Open testing app"
     }
 
@@ -106,13 +103,11 @@ struct AppTestingView: View {
                 if let saved, saved.matches(app: appBundleID, macID: requestMacID),
                    request?.id == saved.approval?.id, !approved {
                     if saved.runnerReturnedAt != nil {
-                        approvalToRetry = saved
-                        restoredApproval = saved
-                        advanceApproval()
+                        clearHandoff()
+                        message = "Tap Allow testing to approve this request in Swift Sim."
                         return
                     }
                     pending = saved
-                    restoredLaunchAttempt = saved.attempt
                     launching = true
                     message = "Follow any prompts in the testing app to continue."
                 }
@@ -141,9 +136,7 @@ struct AppTestingView: View {
 
     private func advanceApproval() {
         guard canInteract else { return }
-        if launchAwaitingAuthentication != nil { authenticateWhenActive(); return }
-        if authenticatedLaunch != nil { launchWhenActive(); return }
-        if !resumeApprovalWhenActive(), !consumeReturn() { autoStart() }
+        if !consumeReturn() { autoStart() }
     }
 
     private var monitoredRequest: String? {
@@ -299,80 +292,24 @@ struct AppTestingView: View {
             }
             return
         }
-        if let handoff = approvalToRetry { sendApproval(handoff, retry: true); return }
+        if let item = approvalToRetry { sendApproval(item, retry: true); return }
         if request != nil, requestMacID != sessionStore.activity.testingMacID {
             showProblem("The paired Mac changed", message: "Reopen Test with agent to load the current request.")
             return
         }
         if let request, !request.canAllow { showProblem("This test has ended", message: "Ask your agent for a new request."); return }
+        var intent = request
+        intent?.minutes = selectedMinutes
+        if let intent, !needsRunnerPreparation {
+            sendApproval(intent)
+            return
+        }
         guard UIApplication.shared.canOpenURL(URL(string: "ictrl://start")!) else {
             showProblem("Testing app not found", message: "Ask your agent to install the optional testing app.")
             returned = false
             return
         }
-        var intent = request
-        intent?.minutes = selectedMinutes
-        let launch = AppTestingHandoff(approval: intent, minutes: selectedMinutes, macID: requestMacID)
-        guard intent != nil else { openRunner(launch); return }
-        launching = true
-        approvalStage = .authenticating
-        launchAwaitingAuthentication = launch
-        authenticateWhenActive()
-    }
-
-    private func authenticateWhenActive() {
-        guard canInteract, approvalTask == nil, let launch = launchAwaitingAuthentication else { return }
-        approvalTask = Task {
-            defer {
-                approvalTask = nil
-                if launchAwaitingAuthentication == nil { approvalStage = nil }
-                if !Task.isCancelled { advanceApproval() }
-            }
-            do {
-                try await sessionStore.activity.authorizeTestingHandoff(launch, isPresented: { canInteract }) {
-                    launchAwaitingAuthentication = nil
-                    authenticatedLaunch = launch
-                }
-            } catch ActivityCenter.TestingApprovalError.presentationInactive {
-                // Keep the original tap while UIKit finishes activating the window.
-                return
-            } catch ActivityCenter.TestingApprovalError.authenticationFailed {
-                launchAwaitingAuthentication = nil
-                launching = false
-                showProblem("Testing approval requires device authentication", message: "Confirm in Swift Sim before the testing app opens.")
-            } catch ActivityCenter.TestingApprovalError.expired {
-                launchAwaitingAuthentication = nil
-                launching = false
-                requestEnded = true
-                showProblem("This test has ended", message: "Ask your agent for a new request.")
-            } catch {
-                launchAwaitingAuthentication = nil
-                launching = false
-                if !Task.isCancelled {
-                    showProblem("Approval isn't confirmed", message: "Check your Mac connection, then try again.", diagnostic: error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    private func launchWhenActive() {
-        guard canInteract, let handoff = authenticatedLaunch else { return }
-        authenticatedLaunch = nil
-        guard request?.id == handoff.approval?.id,
-              sessionStore.activity.claimTestingHandoff(handoff) else {
-            launching = false
-            showProblem("Approval isn't confirmed", message: "Check the pending request and try again.")
-            return
-        }
-        openRunner(handoff)
-    }
-
-    @discardableResult
-    private func resumeApprovalWhenActive() -> Bool {
-        guard canInteract, let handoff = restoredApproval, !launching, approvalTask == nil else { return false }
-        restoredApproval = nil
-        sendApproval(handoff, retry: true)
-        return true
+        openRunner(AppTestingHandoff(approval: intent, minutes: selectedMinutes, macID: requestMacID))
     }
 
     private func openRunner(_ launch: AppTestingHandoff) {
@@ -380,7 +317,7 @@ struct AppTestingView: View {
         saveHandoff(launch)
         launching = true
         returned = false
-        message = "Follow any prompts in the testing app. Swift Sim will confirm your approval when you return."
+        message = "Follow the iPhone prompts in the testing app, then return here to approve."
         UIApplication.shared.open(launch.launchURL, options: [:]) { opened in
             guard !opened, pending?.attempt == launch.attempt else { return }
             clearHandoff()
@@ -390,7 +327,6 @@ struct AppTestingView: View {
 
     private func clearHandoff() {
         pending = nil
-        restoredLaunchAttempt = nil
         launching = false
         UserDefaults.standard.removeObject(forKey: AppTestingHandoff.storageKey)
     }
@@ -411,18 +347,13 @@ struct AppTestingView: View {
         sessionStore.appTestingReturnURL = nil
         guard let receipt = handoff.acceptReturn(from: url) else { return false }
         returned = receipt == .returned
-        if returned, let approval = handoff.approval {
-            guard request?.id == approval.id, request?.canAllow == true else { return false }
-            pending = nil
-            saveHandoff(handoff)
-            request = approval
-            sendApproval(handoff, retry: restoredLaunchAttempt == handoff.attempt)
-            return true
-        }
         clearHandoff()
+        needsRunnerPreparation = false
         if returned {
             problem = nil
-            message = "Testing opened. Your agent will check the connection before using the phone."
+            message = handoff.approval == nil
+                ? "Testing opened. Your agent will check the connection before using the phone."
+                : "Tap Allow testing to approve this request in Swift Sim."
         } else {
             showProblem("Testing couldn't start", message: "Ask your agent to reconnect the testing app.")
         }
@@ -436,23 +367,22 @@ struct AppTestingView: View {
                                          "Request ID": request?.id ?? "none", "Approval confirmed": String(approved)], diagnostic: diagnostic)
     }
 
-    private func sendApproval(_ handoff: AppTestingHandoff, retry: Bool = false) {
-        guard let item = handoff.approval, approvalTask == nil else { return }
+    private func sendApproval(_ item: AppTestingRequest, retry: Bool = false) {
+        guard approvalTask == nil else { return }
         launching = true
-        approvalStage = retry ? .checking : .sending
+        approvalStage = .checking
         problem = nil
         message = nil
-        approvalToRetry = handoff
+        approvalToRetry = item
         approvalTask = Task {
             defer {
                 approvalStage = nil
                 launching = false
                 approvalTask = nil
-                if !Task.isCancelled, restoredApproval != nil { advanceApproval() }
             }
             do {
-                let result = try await sessionStore.activity.approveTesting(item, macID: handoff.macID, retry: retry,
-                    handoff: handoff, isPresented: { canInteract }) {
+                let result = try await sessionStore.activity.approveTesting(item, macID: requestMacID, retry: retry,
+                    isPresented: { canInteract }) {
                     approvalStage = $0
                 }
                 approved = true
@@ -460,22 +390,34 @@ struct AppTestingView: View {
                 request = result
                 clearHandoff()
                 message = "Approved testing for \(result.name) for \(result.minutes ?? 10) minutes."
+            } catch ActivityCenter.TestingApprovalError.helperUpdateRequired {
+                approvalToRetry = nil
+                showProblem("Update Swift Sim on your Mac", message: "Run swift-sim update on the paired Mac. Then ask your agent for a new testing request.")
+            } catch ActivityCenter.TestingApprovalError.runnerPreparationRequired {
+                approvalToRetry = nil
+                needsRunnerPreparation = true
+                message = "Prepare the testing app first. If iOS asks to enable UI Automation, enter your iPhone passcode there."
+            } catch ActivityCenter.TestingApprovalError.runnerDurationMismatch {
+                approvalToRetry = nil
+                needsRunnerPreparation = true
+                message = "Tap Stop Server in the testing app's notification, then prepare it with the new time limit."
             } catch ActivityCenter.TestingApprovalError.authenticationFailed {
                 showProblem("Testing approval requires device authentication", message: "Tap Retry and confirm with Face ID, Touch ID or your device passcode.")
-            } catch ActivityCenter.TestingApprovalError.handoffAuthorizationLost {
-                showProblem("Testing approval was interrupted", message: "Tap Retry to authenticate in Swift Sim and finish this request.")
             } catch ActivityCenter.TestingApprovalError.presentationInactive {
-                restoredApproval = handoff
+                message = "Tap Retry when Swift Sim is active."
             } catch ActivityCenter.TestingApprovalError.expired {
                 approvalToRetry = nil
                 requestEnded = true
                 clearHandoff()
                 showProblem("This test has ended", message: "Ask your agent for a new request.")
             } catch {
-                showProblem("Approval isn't confirmed", message: "Reconnect your Mac, then tap Retry to check. Testing may already have started.", diagnostic: error.localizedDescription)
+                if !Task.isCancelled {
+                    showProblem("Approval isn't confirmed", message: "Reconnect your Mac, then tap Retry to check. Testing may already have started.", diagnostic: error.localizedDescription)
+                }
             }
         }
     }
+
 }
 
 private struct AppTestingPresentationProbe: UIViewControllerRepresentable {

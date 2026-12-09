@@ -184,6 +184,17 @@ export class DeviceBuildStore {
     });
   }
 
+  requestInstallAlert(id) {
+    return this.withTransaction(state => {
+      const build = state.builds.get(id);
+      if (build?.state !== "ready" || build.installAlertRequested !== false
+        || build.tokenExpiredAt || !build.remoteBaseUrl || !(Date.parse(build.expiresAt) > Date.now())
+        || ["verified", "launch-confirmed"].includes(build.installation?.state)) return;
+      build.installAlertRequested = true;
+      touchBuild(build);
+    });
+  }
+
   saveVerification(id, verification) {
     return this.withTransaction((state) => {
       const build = state.builds.get(id);

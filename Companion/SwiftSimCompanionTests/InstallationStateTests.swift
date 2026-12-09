@@ -759,6 +759,25 @@ extension InstallationStateTests {
     }
 
     @MainActor
+    func testInstallHandoffDefersTransientBuildStatusErrorsWithoutClaimingInstallation() throws {
+        let store = SessionStore()
+        store.currentDeviceBuild = DeviceBuildSession(id: "build-1", token: "fixture", baseURL: URL(string: "https://paired.example")!)
+        store.deviceBuildStatus = try installFixture()
+        let error = URLError(.networkConnectionLost)
+        store.recordBuildStatusError(error)
+        XCTAssertNotNil(store.deviceBuildLoadError)
+        let attempt = try XCTUnwrap(store.beginCurrentBuildInstall())
+        store.recordBuildStatusError(error)
+        XCTAssertNil(store.deviceBuildLoadError)
+        XCTAssertTrue(store.finishCurrentBuildInstallHandoff(opened: true, attemptID: attempt))
+        store.recordBuildStatusError(error)
+        XCTAssertNil(store.deviceBuildLoadError)
+        XCTAssertFalse(store.currentBuildIsInstalled)
+        store.recordBuildStatusError(error, now: Date().addingTimeInterval(31))
+        XCTAssertEqual(store.deviceBuildLoadError, error.localizedDescription)
+    }
+
+    @MainActor
     func testFailedOrStaleHandoffCannotClaimInstallationOrARequestForAnotherBuild() throws {
         let store = SessionStore()
         store.currentDeviceBuild = DeviceBuildSession(id: "build-1", token: "fixture", baseURL: URL(string: "https://paired.example")!)

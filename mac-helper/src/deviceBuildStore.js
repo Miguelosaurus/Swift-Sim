@@ -85,10 +85,10 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
       const incoming = normalizeIncomingBuild(structuredClone(build));
       preserveCompilerCacheRetirement(incoming, existing);
       incoming.ipaTransfer = existing.ipaTransfer; // Gateway/delivery transactions own this field.
+      if (existing.installAlertRequested === true) incoming.installAlertRequested = true;
       incoming.installation = newerInstallation(existing.installation, incoming.installation);
       incoming.logs = mergeLogs(existing.logs, incoming.logs);
       incoming.capabilities = mergeCapabilities(existing.capabilities, incoming.capabilities);
-
       const pending = existing.pendingRenewal;
       if (pending) {
         const sameLease = incoming.pendingRenewal?.id === pending.id;

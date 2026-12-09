@@ -159,6 +159,9 @@ export function createTestingRequests({
         String(minutes),
       ]);
     },
+    async ready(id, deviceId, minutes) {
+      return worker(["request-ready", "--request", id, "--audience", deviceId, "--minutes", String(minutes)]);
+    },
     async cancel(id, deviceId) {
       return worker(["request-cancel", "--request", id, "--audience", deviceId]);
     },
@@ -200,11 +203,14 @@ export async function handleTestingRequestRoutes({
       const audience = url.searchParams.get("deviceId");
       if (!audience || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(audience))
         throw Error("A testing request needs its notification registration.");
-      result = await service.get(
-        match[1] === "pending" ? null : match[1],
-        url.searchParams.get("app"),
-        audience,
-      );
+      const minutes = url.searchParams.get("runnerMinutes");
+      if (minutes !== null) {
+        if (match[1] === "pending" || !["5", "10", "30", "60"].includes(minutes))
+          throw Error("Invalid testing duration.");
+        result = await service.ready(match[1], audience, Number(minutes));
+      } else {
+        result = await service.get(match[1] === "pending" ? null : match[1], url.searchParams.get("app"), audience);
+      }
       if (result.code === "APP_CONTROL_REQUEST_REQUIRED")
         result = { schemaVersion: 1, outcome: "no-pending-request", ...(result.busy ? { busy: result.busy } : {}) };
     } else {

@@ -115,6 +115,44 @@ test("wrong binary, malformed revision and old engine fail without materializing
   } finally { f.cleanup(); }
 });
 
+test("context waits for an identity advertisement and preserves the exact selector", async () => {
+  const f = fixture();
+  try {
+    const sent = [];
+    const result = await readAppContext({ ...f.options, waitForIdentity: async () => {}, control: async query => {
+      sent.push(query);
+      return sent.length < 3 ? { success: false, error: "DEVELOPER_IDENTITY_MISMATCH" } : response();
+    } });
+    assert.equal(result.outcome, "context-ready");
+    assert.equal(sent.length, 3);
+    assert.ok(sent.every(query => query.action === "developer_context" && query.bundle_id === identity.bundle_id
+      && query.executable_uuid === identity.executable_uuid && query.debug_dylib_uuid === identity.debug_dylib_uuid));
+  } finally { f.cleanup(); }
+});
+
+test("context distinguishes missing identity, wrong build, binary UUID and schema failures", async () => {
+  const f = fixture();
+  try {
+    const cases = [
+      [response({ schema_version: 2 }), "APP_CONTEXT_SCHEMA_MISMATCH", "schema-version", "schemaVersion", 2],
+      [response({ identity: { ...identity, build_number: "8" } }), "APP_CONTEXT_WRONG_APP", "app-build", "build", "8"],
+      [response({ identity: { ...identity, debug_dylib_uuid: identity.executable_uuid } }), "APP_CONTEXT_BINARY_MISMATCH", "binary-uuid", "debugDylibUUID", identity.executable_uuid],
+      [{ success: false, error: "DEVELOPER_IDENTITY_MISMATCH" }, "APP_CONTEXT_IDENTITY_PENDING", "engine-target", "build", null],
+    ];
+    for (const [reply, code, check, field, actual] of cases) {
+      const result = await readAppContext({ ...f.options, waitForIdentity: async () => {}, control: async query =>
+        query.action === "status" ? { success: true, data: { has_connected_client: true } } : reply });
+      assert.equal(result.code, code);
+      assert.equal(result.diagnostic.check, check);
+      assert.equal(result.diagnostic.actual[field], actual);
+      assert.equal(result.diagnostic.expected.bundleId, identity.bundle_id);
+      assert.equal(result.diagnostic.expected.build, "7");
+      assert.equal(result.diagnostic.expected.schemaVersion, 1);
+      assert.equal(JSON.stringify(result).includes(identity.process_nonce), false);
+    }
+  } finally { f.cleanup(); }
+});
+
 test("explicit screenshot materializes a private bounded artifact without inline base64", async () => {
   const f = fixture();
   try {
