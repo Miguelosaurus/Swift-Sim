@@ -4,7 +4,11 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
-## 0.6.22
+## 0.6.23 - 2026-12-09
+
+- Match offline `request-install` launch history by bundle ID, signing team, and recorded device identity across checkouts and worktrees while keeping the saved build's own project/scheme scope check intact.
+
+## 0.6.22 - 2026-12-09
 
 - Give the running Debug app time to finish its identity handshake, and report the exact app context check that failed with expected and observed values.
 - Keep ready builds visible in Swift Sim without sending an install alert while the Mac handles delivery.
