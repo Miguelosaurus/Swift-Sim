@@ -146,7 +146,7 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     else if (build.state === "ready" && ["cancelled","rejected","expired"].includes(install?.state)) add(`build:${build.id}`, { ...base, kind: "queued", state: install.state, deliveryCode: install.state === "expired" ? "EXPIRED" : "INSTALL_CANCELLED", deliveryAction: "open-swift-sim", title: title(install.state === "expired" ? "Update expired" : "Installation stopped"), message: "Open this app's history in Swift Sim to check its latest install options.", notify: false });
     else if (build.state === "ready" && build.artifacts?.ipaPath && build.remoteBaseUrl && !build.tokenExpiredAt && Date.parse(build.expiresAt || "") > now) {
       const hints = installPresentation(install?.state || (build.installation?.state === "requested" ? "confirming" : ""), targetAppName);
-      const announce = hints.deliveryAction === "open-swift-sim" && build.installAlertRequested !== false;
+      const announce = ["open-swift-sim", "open-app"].includes(hints.deliveryAction) && build.installAlertRequested !== false;
       add(`build:${build.id}`, { ...base, ...hints, kind: announce ? "build-ready" : "queued",
         title: title(hints.heading), message: hints.message, notify: announce });
     }

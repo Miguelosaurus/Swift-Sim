@@ -26,7 +26,7 @@ export async function deliverSavedBuild({ buildID, project, workspace, scheme, d
     || (scheme && scheme !== build.scheme)) return { state: "blocked", code: "INSTALL_SCOPE_REQUIRED" };
   const result = await installSavedBuild(build, { buildID, project, workspace, scheme, device, status, showDevices,
     readBuild, saveVerification, direct, prompt, foregroundFence, maintain, store });
-  if (!status && result.nextAction === "open-swift-sim") {
+  if (!status && ["open-swift-sim", "open-app"].includes(result.nextAction)) {
     try { store?.requestInstallAlert(buildID); } catch { /* Preserve the install guidance if activity storage is unavailable. */ }
   }
   return { ...result, ...(build.notification ? { notification: build.notification } : {}) };
@@ -98,6 +98,9 @@ function foreground(result) {
       ...(["opening", "unconfirmed"].includes(result.state) ? { code: "INSTALL_HANDOFF_PENDING" } : {}) }
     : { state: "blocked", code: result.code,
       ...(result.nextAction ? { nextAction: result.nextAction } : {}),
+      ...(result.conflictingBuildID ? { conflictingBuildID: result.conflictingBuildID } : {}),
+      ...(result.conflictingState ? { conflictingState: result.conflictingState } : {}),
+      ...(result.resolvesAt ? { resolvesAt: result.resolvesAt } : {}),
       ...(result.guidance ? { message: result.guidance } : {}) };
 }
 async function nativeInstall(build, { device, status, observe, transferDevice }) {
@@ -131,7 +134,7 @@ export async function foregroundInstallFence(build, directory = join(homedir(), 
 }
 export async function noForegroundJournal(build, directory, now, options) { return !await foregroundInstallFence(build, directory, now, options); }
 function journalUnavailable() { return Object.assign(new Error("The private install journal is unavailable."), { code: "INSTALL_QUEUE_UNAVAILABLE" }); }
-function readForegroundJournal(directory) {
+export function readForegroundJournal(directory = join(homedir(), ".swift-sim")) {
   try {
     const parent = lstatSync(directory), file = join(directory, "install-requests.json");
     if (!parent.isDirectory() || parent.isSymbolicLink() || parent.mode & 0o077 || parent.uid !== process.getuid()) throw journalUnavailable();

@@ -224,7 +224,13 @@ async function main(argv) {
       },
       setupStatus: (values) => setupStatusRuntime.setupStatus(values),
       async buildDevice(values) {
-        const build = await deviceBuildRuntime.createBuild({ ...values, "notify-install": values["notify-install"] === true });
+        const notifyInstall =
+          values["notify-install"] === true
+            ? true
+            : values["defer-install-alert"] === true
+              ? false
+              : true;
+        const build = await deviceBuildRuntime.createBuild({ ...values, "notify-install": notifyInstall });
         await deviceBuildRuntime.runCliBuild(build);
         return projectDeviceBuild(build);
       },

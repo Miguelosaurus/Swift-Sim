@@ -184,6 +184,7 @@ function deviceBuildOptions() {
     "allow-provisioning-updates": { type: "boolean" },
     "replace-app-data": { type: "boolean" },
     "notify-install": { type: "boolean" },
+    "defer-install-alert": { type: "boolean" },
   };
 }
 

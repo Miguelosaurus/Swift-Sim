@@ -14,7 +14,8 @@ const MAX_NATIVE_JOURNAL_BYTES = 1024 * 1024;
 // startup never imports this module or reads/hashes a signed build for it.
 export async function requestAppInstall({ buildID, operation = "enqueue", project, workspace, scheme, device = "",
   cwd = process.cwd(), now = () => Date.now(), readBuild, control, digest = hashArtifact,
-  listBuilds, readDeviceBinding = readNativeDeviceBinding,
+  listBuilds, readDeviceBinding = readNativeDeviceBinding, notifyInstall,
+  readJournal = async () => (await import("./buildDelivery.js")).readForegroundJournal(),
   restoreEngine = async (scope, guard) => (await import("./liveReload.js")).restoreStoppedLiveEngine({ ...scope, forInstall: true }, guard),
   offline = async (id, operation) => (await import("./buildDelivery.js")).offlineInstallRequest(id, operation),
 } = {}) {
@@ -32,6 +33,7 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
       const store = createPhase4ProductionStoreFactories({ deviceMaintenance: false }).createDeviceBuildStore();
       readBuild = value => store.get(value);
       listBuilds ||= () => store.list();
+      notifyInstall ||= value => store.requestInstallAlert(value);
     }
     const build = await readBuild(id);
     if (!build || build.id !== id || build.state !== "ready" || build.signing?.deviceInstallable !== true
@@ -105,15 +107,35 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
     const value = JSON.stringify({ buildID: id, bundleID: build.app.bundleIdentifier, version: build.app.version,
       build: build.app.build, sha256, manifestURL: manifest.href,
       expiresAt: Math.min(Date.parse(build.expiresAt), now() + 2 * 60 * 60 * 1000) / 1000 });
-    return projectResult(await request({ action: "install_request", operation: "enqueue", build_id: id, selector, value }), id, "enqueue", now() / 1000);
+    let enqueued = await request({ action: "install_request", operation: "enqueue", build_id: id, selector, value });
+    if (enqueued?.success !== true && enqueued?.error === "INSTALL_REQUEST_CONFLICT") {
+      const resolved = await resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, readDeviceContext, request });
+      if (resolved.cleared) {
+        const fresh = await readBuild(id);
+        if (JSON.stringify(binding(fresh)) !== JSON.stringify(binding(build)) || Date.parse(fresh.expiresAt) <= now()) throw failure("INSTALL_BUILD_CHANGED");
+        enqueued = await request({ action: "install_request", operation: "enqueue", build_id: id, selector, value });
+      }
+      if (enqueued?.success !== true && enqueued?.error === "INSTALL_REQUEST_CONFLICT") {
+        throw conflictFailure(resolved.conflict);
+      }
+    }
+    const projected = projectResult(enqueued, id, "enqueue", now() / 1000);
+    if (projected.state === "waiting") {
+      try { await notifyInstall?.(id); } catch { /* Preserve the queued install receipt if activity storage is unavailable. */ }
+    }
+    return projected;
   } catch (error) {
     const code = error?.code === "RECOVERY_ENGINE_ACTIVE" ? "INSTALL_ENGINE_RECONCILE_REQUIRED"
       : ["SWIFT_SIM_LIVE_ENGINE_BUSY", "SWIFT_SIM_LOCK_BUSY"].includes(error?.code) ? "INSTALL_QUEUE_BUSY"
       : Object.hasOwn(GUIDANCE, error?.code) ? error.code : "INSTALL_REQUEST_UNAVAILABLE";
-    return { outcome: "needs-user-action", code, guidance: GUIDANCE[code], installed: false,
-      nextAction: code === "INSTALL_REQUEST_NOT_FOUND" ? "none" : code === "INSTALL_QUEUE_BUSY" ? "wait"
+    return { outcome: "needs-user-action", code, guidance: error?.guidance || GUIDANCE[code], installed: false,
+      ...(error?.conflictingBuildID ? { conflictingBuildID: error.conflictingBuildID } : {}),
+      ...(error?.conflictingState ? { conflictingState: error.conflictingState } : {}),
+      ...(error?.resolvesAt ? { resolvesAt: error.resolvesAt } : {}),
+      nextAction: error?.nextAction || (code === "INSTALL_REQUEST_NOT_FOUND" ? "none" : code === "INSTALL_QUEUE_BUSY" ? "wait"
+        : code === "INSTALL_REQUEST_CONFLICT" ? "check-status"
         : ["INSTALL_DEBUG_BASELINE_REQUIRED", "INSTALL_RUNNING_APP_REQUIRED", "INSTALL_SDK_UPDATE_REQUIRED"].includes(code)
-          ? "open-swift-sim" : "check-mac" };
+          ? "open-swift-sim" : "check-mac") };
   }
 }
 
@@ -245,6 +267,62 @@ export function readNativeDeviceBinding(teamID, bundleIdentifier, root = join(ho
   }
 }
 function failure(code) { return Object.assign(new Error(code), { code }); }
+async function resolveInstallConflict({ id, build, selector, now, readBuild, readJournal, readDeviceContext, request }) {
+  let entries = [];
+  try { entries = (await readJournal()) || []; } catch { return { cleared: false, conflict: null }; }
+  const timestamp = now() / 1000;
+  const blocking = entries.filter(entry => entry && entry.id !== id && entry.selector?.bundle_id === build.app.bundleIdentifier
+    && ((entry.state === "waiting" && entry.expiresAt > timestamp) || ["opening", "prompt-requested", "unconfirmed"].includes(entry.state)));
+  if (!blocking.length) return { cleared: false, conflict: null };
+  let deviceContext = {};
+  try { deviceContext = await readDeviceContext(); } catch { deviceContext = {}; }
+  const unresolved = [];
+  const stale = [];
+  for (const entry of blocking) {
+    const record = entry.state === "waiting" ? await readBuild(entry.id) : null;
+    if (entry.state === "waiting" && isResolvedWaitingConflict(record, build, selector, now(), deviceContext)) stale.push(entry);
+    else unresolved.push(entry);
+  }
+  if (unresolved.length || !stale.length) return { cleared: false, conflict: unresolved[0] || blocking[0] };
+  for (const entry of stale) {
+    const cancelled = await request({ action: "install_request", operation: "cancel", build_id: entry.id });
+    if (!(cancelled?.error === "INSTALL_REQUEST_NOT_FOUND" || (cancelled?.success === true && ["cancelled", "expired"].includes(cancelled.data?.state))))
+      return { cleared: false, conflict: entry };
+  }
+  return { cleared: true, conflict: null };
+}
+function isResolvedWaitingConflict(record, targetBuild, selector, timestampMs, deviceContext = {}) {
+  if (!record) return false;
+  if (["launch-confirmed", "verified"].includes(record.installation?.state)) return true;
+  if (record.ipaTransfer?.state === "superseded" || Boolean(record.tokenExpiredAt)) return true;
+  if (Number.isFinite(Date.parse(record.expiresAt)) && Date.parse(record.expiresAt) <= timestampMs) return true;
+  if (record.app?.bundleIdentifier === selector.bundle_id
+    && record.app?.version === selector.bundle_version && record.app?.build === selector.build_number) return true;
+  const olderCreatedAt = Date.parse(record.createdAt || "");
+  const targetCreatedAt = Date.parse(targetBuild.createdAt || "");
+  if (Number.isFinite(olderCreatedAt) && Number.isFinite(targetCreatedAt) && olderCreatedAt < targetCreatedAt
+    && record.app?.bundleIdentifier === targetBuild.app.bundleIdentifier
+    && record.app?.teamID === targetBuild.app.teamID) {
+    try {
+      const targetDevice = targetDeviceID(targetBuild, deviceContext);
+      if (deviceMatches(record, targetDevice, deviceContext.entryDevices)) return true;
+    } catch { return false; }
+  }
+  return false;
+}
+function conflictFailure(conflict) {
+  const error = failure("INSTALL_REQUEST_CONFLICT");
+  if (!conflict) return error;
+  const resolvesAt = Number.isFinite(conflict.expiresAt) ? new Date(conflict.expiresAt * 1000).toISOString() : "";
+  error.conflictingBuildID = conflict.id;
+  error.conflictingState = conflict.state;
+  if (resolvesAt) error.resolvesAt = resolvesAt;
+  error.nextAction = "check-status";
+  error.guidance = conflict.state === "waiting"
+    ? `Build ${conflict.id} is still waiting for this app${resolvesAt ? ` (expires ${resolvesAt})` : ""}. Cancel it with: swift-sim request-install --build-id ${conflict.id} --cancel`
+    : `Build ${conflict.id} is ${conflict.state} for this app${resolvesAt ? ` (expires ${resolvesAt})` : ""}. Inspect it with: swift-sim request-install --build-id ${conflict.id} --status`;
+  return error;
+}
 const RECOVERY_GUIDANCE = {
   RECOVERY_BUILD_CONTEXT_REQUIRED: "Swift Sim could not verify the saved live session for this project. Run swift-sim live-start --project <project> --scheme <scheme> on the Mac, or use the saved build’s install link.",
   RECOVERY_COMPONENT_REQUIRED: "Swift Sim could not verify the installed live engine. Repair Swift Sim on the Mac or use the saved build’s install link.",
