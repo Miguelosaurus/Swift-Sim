@@ -11,7 +11,7 @@ struct AppTestingHandoff: Codable, Equatable {
     private(set) var runnerReturnedAt: Date?
 
     static let storageKey = "swiftSim.appTesting.pendingLaunch"
-    static let lifetime: TimeInterval = 90
+    static let lifetime: TimeInterval = 180
 
     init(attempt: UUID = UUID(), startedAt: Date = Date(), approval: AppTestingRequest? = nil, minutes: Int = 10, macID: String? = nil) {
         precondition([5, 10, 30, 60].contains(minutes))
@@ -80,7 +80,7 @@ struct AppTestingRequest: Codable, Equatable {
     let id: String
     let app: String
     let name: String
-    let expiresAt: TimeInterval
+    var expiresAt: TimeInterval
     let state: String
     var minutes: Int? = nil
     var leaseStartedAt: TimeInterval? = nil

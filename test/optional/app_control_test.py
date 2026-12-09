@@ -91,6 +91,37 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(c.private_read(self.root / 'request.json')['state'], 'pending')
         self.assertFalse((self.root / 'session.json').exists())
 
+    def test_request_ready_extends_pending_expiry_during_preparation_within_cap(self):
+        request = self.request()
+        audience = '00000000-0000-4000-8000-000000000001'
+        args = ['request-ready', '--request', request, '--authority', 'a' * 64, '--audience', audience, '--minutes', '10']
+        record = c.private_read(self.root / 'request.json')
+        now = time.time()
+        record['createdAt'] = now - 250
+        record['expiresAt'] = now + 50
+        c.private_write(self.root / 'request.json', record)
+        with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
+            result = self.run_control(*args)
+        self.assertEqual(result['outcome'], 'runner-preparation-required')
+        updated = c.private_read(self.root / 'request.json')
+        self.assertEqual(result['expiresAt'], updated['expiresAt'])
+        self.assertGreaterEqual(updated['expiresAt'], now + 295)
+        self.assertLessEqual(updated['expiresAt'], record['createdAt'] + 900)
+
+        # Repeated preparation checks are capped at 15 minutes from original creation.
+        record['createdAt'] = now - 850
+        record['expiresAt'] = now + 20
+        c.private_write(self.root / 'request.json', record)
+        with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
+            capped = self.run_control(*args)
+        self.assertAlmostEqual(capped['expiresAt'], record['createdAt'] + 900, places=3)
+
+        # Already expired requests can never be revived by preparation checks.
+        record['expiresAt'] = now - 1
+        c.private_write(self.root / 'request.json', record)
+        with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
+            self.code('REQUEST_REQUIRED', lambda: self.run_control(*args))
+
     def test_request_requires_exact_phone_approval_before_any_app_input(self):
         request=self.request()
         self.code('APPROVAL_REQUIRED',lambda:self.run_control('open','--app',APP,'--request',request,'--authority','a'*64))

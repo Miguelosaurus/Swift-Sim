@@ -383,21 +383,29 @@ def testing_request(root, a, provider_factory=Provider):
         if occupied: lease_busy(busy_lease(root, a.audience))
         profile = read_profile(root)
         if profile["deviceId"] != value["deviceId"]: fail("DEVICE_CHANGED")
+        outcome = "runner-preparation-required"
         try:
             info = checked_info(provider_factory(root, profile), profile)
         except ControlError as error:
             if error.code != "UNAVAILABLE": raise
-            return {"outcome": "runner-preparation-required"}
         except OSError:
-            return {"outcome": "runner-preparation-required"}
-        remaining = phone_lifetime(info)
-        if remaining is not None and info["swift_sim_lifetime"].get("duration_seconds") != a.minutes * 60:
-            return {"outcome": "runner-duration-mismatch"}
-        idle = phone_idle_remaining(info)
-        valid = (remaining is not None and remaining > 2 and info["server_version"] in ADJUSTABLE_VERSIONS
-                 and (idle is None or idle > 2)
-                 and info.get("system", {}).get("screen_locked") is False)
-        return {"outcome": "runner-ready" if valid else "runner-preparation-required"}
+            pass
+        else:
+            remaining = phone_lifetime(info)
+            if remaining is not None and info["swift_sim_lifetime"].get("duration_seconds") != a.minutes * 60:
+                outcome = "runner-duration-mismatch"
+            else:
+                idle = phone_idle_remaining(info)
+                valid = (remaining is not None and remaining > 2 and info["server_version"] in ADJUSTABLE_VERSIONS
+                         and (idle is None or idle > 2)
+                         and info.get("system", {}).get("screen_locked") is False)
+                outcome = "runner-ready" if valid else "runner-preparation-required"
+        if outcome != "runner-ready":
+            extended = min(value["createdAt"] + 900, max(value["expiresAt"], now + 300))
+            if extended > value["expiresAt"]:
+                value["expiresAt"] = extended
+                private_write(path, value)
+        return {"outcome": outcome, "expiresAt": value["expiresAt"]}
     if a.command == "request-approve":
         if a.audience != value["audience"]: fail("REQUEST_REQUIRED")
         minutes = 10 if a.minutes is None else a.minutes

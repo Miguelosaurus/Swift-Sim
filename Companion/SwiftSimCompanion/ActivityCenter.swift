@@ -478,27 +478,76 @@ final class ActivityCenter: ObservableObject {
         case runnerDurationMismatch
     }
     enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
+    enum TestingRunnerState: Equatable {
+        case ready(expiresAt: TimeInterval?)
+        case preparationRequired(expiresAt: TimeInterval?)
+        case durationMismatch(expiresAt: TimeInterval?)
+
+        var expiresAt: TimeInterval? {
+            switch self {
+            case .ready(let value), .preparationRequired(let value), .durationMismatch(let value): return value
+            }
+        }
+    }
 
     // A network retry may reuse only an approval for the same pending request
     // and this pairing generation. A callback or app restart cannot create it.
     private var testingAuthorization: (item: AppTestingRequest, generation: UInt64)?
 
-    private func requireTestingRunner(_ item: AppTestingRequest, mac: PairedMac, revision: UInt64) async throws {
+    func testingRunnerState(_ item: AppTestingRequest, macID: String?) async throws -> TestingRunnerState {
+        guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
+        return try await fetchTestingRunnerState(item, mac: mac, revision: generation)
+    }
+
+    private func fetchTestingRunnerState(_ item: AppTestingRequest, mac: PairedMac, revision: UInt64) async throws -> TestingRunnerState {
         let url = mac.baseURL.appending(path: "api/app-testing/\(item.id)").appending(queryItems: [
             .init(name: "deviceId", value: deviceId), .init(name: "runnerMinutes", value: String(item.minutes ?? 10)),
         ])
         let data = try await request(url: url, method: "GET", body: nil, mac: mac, timeout: 17)
-        struct Envelope: Decodable { let macID: String; let outcome: String }
+        struct Envelope: Decodable { let macID: String; let outcome: String; let expiresAt: TimeInterval? }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
         guard isCurrent(mac, revision), value.macID == testingMacID else { throw URLError(.badServerResponse) }
         switch value.outcome {
-        case "runner-ready": return
+        case "runner-ready": return .ready(expiresAt: value.expiresAt)
         // The old helper ignores runnerMinutes and returns ordinary request status.
         case "request-pending": throw TestingApprovalError.helperUpdateRequired
         case "no-pending-request", "request-closed", "request-cancelled": throw TestingApprovalError.expired
-        case "runner-preparation-required": throw TestingApprovalError.runnerPreparationRequired
-        case "runner-duration-mismatch": throw TestingApprovalError.runnerDurationMismatch
+        case "runner-preparation-required": return .preparationRequired(expiresAt: value.expiresAt)
+        case "runner-duration-mismatch": return .durationMismatch(expiresAt: value.expiresAt)
         default: throw URLError(.badServerResponse)
+        }
+    }
+
+    private func requireTestingRunner(
+        _ item: inout AppTestingRequest,
+        mac: PairedMac,
+        revision: UInt64,
+        afterPreparation: Bool,
+        isPresented: () -> Bool,
+        sleep: (Duration) async throws -> Void,
+        onExpiry: (TimeInterval) -> Void
+    ) async throws {
+        let maxAttempts = afterPreparation ? 3 : 1
+        for attempt in 0..<maxAttempts {
+            let state = try await fetchTestingRunnerState(item, mac: mac, revision: revision)
+            if let expiresAt = state.expiresAt, expiresAt.isFinite, expiresAt > item.expiresAt {
+                item.expiresAt = expiresAt
+                onExpiry(expiresAt)
+            }
+            switch state {
+            case .ready: return
+            case .durationMismatch: throw TestingApprovalError.runnerDurationMismatch
+            case .preparationRequired:
+                if attempt + 1 < maxAttempts {
+                    try await sleep(.seconds(1))
+                    try Task.checkCancellation()
+                    guard isCurrent(mac, revision) else { throw URLError(.userAuthenticationRequired) }
+                    guard item.canAllow else { throw TestingApprovalError.expired }
+                    guard isPresented() else { throw TestingApprovalError.presentationInactive }
+                    continue
+                }
+                throw TestingApprovalError.runnerPreparationRequired
+            }
         }
     }
 
@@ -506,8 +555,11 @@ final class ActivityCenter: ObservableObject {
         _ item: AppTestingRequest,
         macID: String?,
         retry: Bool = false,
+        afterPreparation: Bool = false,
         isPresented: () -> Bool,
         authenticate: (String) async throws -> Bool = ActivityCenter.authenticateTesting,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        onExpiry: (TimeInterval) -> Void = { _ in },
         progress: (TestingApprovalStage) -> Void
     ) async throws -> AppTestingRequest {
         guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
@@ -525,7 +577,7 @@ final class ActivityCenter: ObservableObject {
         guard current.canAllow else { throw TestingApprovalError.expired }
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.checking)
-        try await requireTestingRunner(current, mac: mac, revision: expected)
+        try await requireTestingRunner(&current, mac: mac, revision: expected, afterPreparation: afterPreparation, isPresented: isPresented, sleep: sleep, onExpiry: onExpiry)
         if !(retry && testingAuthorization?.item == current && testingAuthorization?.generation == expected) {
             progress(.authenticating)
             try await requireTestingAuthentication(current, isPresented: isPresented, authenticate: authenticate)
