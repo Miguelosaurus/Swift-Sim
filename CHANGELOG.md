@@ -4,6 +4,11 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.25 - 2026-12-09
+
+- Restore build-ready phone notifications for direct `swift-sim build-device` runs and `request-install` `waiting` queues while keeping `deliver-change --install auto` deferred during native installation.
+- Supersede stale `waiting` foreground install requests for resolved or strictly older builds of the same app and device via the live engine's `cancel` RPC, and report actionable `conflictingBuildID`, `conflictingState`, `resolvesAt`, and command guidance for genuine or handed-off conflicts.
+
 ## 0.6.24 - 2026-12-09
 
 - Unify app-testing approval under a single **Allow testing** button: pre-check runner readiness, explain upfront when iOS must open the testing app for UI Automation authorization, extend pending request expiry during preparation (capped at 15 minutes from creation), skip preparation when the runner is already ready, and resume authenticated approval automatically on return.
