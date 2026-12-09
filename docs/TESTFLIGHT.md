@@ -4,9 +4,9 @@
 
 Checked November 29, 2026 through App Store Connect. Companion **0.6.15 (23.1)**
 is ready for internal testing and its external submission is **Waiting for
-Review**. Swift Sim 0.6.21 keeps iPhone builds installable when Cloudflare refuses
-the temporary link. The listed Companion build works with that update. The
-0.6.22 Companion candidate is build 24.
+Review**. Swift Sim 0.6.23 matches offline foreground install history by bundle,
+signing team, and device across checkouts. The 0.6.22 Companion candidate (build 24)
+works with this update.
 
 ## Beta Description
 
