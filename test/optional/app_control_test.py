@@ -122,6 +122,14 @@ class ControlTests(unittest.TestCase):
         with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
             self.code('REQUEST_REQUIRED', lambda: self.run_control(*args))
 
+        # Approved requests cannot be extended by preparation checks.
+        approved = self.run_control('request-create', '--app', APP, '--name', 'Fixture', '--authority', 'a' * 64, '--audience', audience)['request']['id']
+        self.run_control('request-approve', '--request', approved, '--authority', 'a' * 64, '--audience', audience, '--minutes', '10')
+        approved_before = c.private_read(self.root / 'request.json')['expiresAt']
+        with patch.object(self.fake, 'call', side_effect=ConnectionRefusedError):
+            self.code('REQUEST_REQUIRED', lambda: self.run_control('request-ready', '--request', approved, '--authority', 'a' * 64, '--audience', audience, '--minutes', '10'))
+        self.assertEqual(c.private_read(self.root / 'request.json')['expiresAt'], approved_before)
+
     def test_request_requires_exact_phone_approval_before_any_app_input(self):
         request=self.request()
         self.code('APPROVAL_REQUIRED',lambda:self.run_control('open','--app',APP,'--request',request,'--authority','a'*64))
