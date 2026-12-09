@@ -21,6 +21,7 @@ function fixture(overrides = {}) {
     readBuild: async () => structuredClone(build), digest: async () => "a".repeat(64),
     listBuilds: async () => [launchedBuild()],
     readDeviceBinding: () => ({ boundDevice: "", entryDevices: new Map() }),
+    readJournal: async () => [],
     restoreEngine: async () => false,
     offline: async () => ({ success: false, error: "INSTALL_REQUEST_UNAVAILABLE" }),
     control: async request => {
@@ -392,4 +393,58 @@ test("legacy handoff status does not invent completion from tombstone retention"
   f.options.control = async () => f.answer("prompt-requested");
   const result = await requestAppInstall(f.options);
   assert.equal(result.state, "prompt-requested"); assert.equal(result.nextAction, "confirm-install");
+});
+
+test("stale waiting request for a launch-confirmed build is cancelled via engine before retrying enqueue", async () => {
+  const staleID = "22222222-2222-2222-2222-222222222222";
+  const f = fixture();
+  const staleBuild = launchedBuild({ id: staleID, app: { ...f.build.app, build: "4" } });
+  let cancelled = false;
+  f.options.readBuild = async value => value === staleID ? structuredClone(staleBuild) : structuredClone(f.build);
+  f.options.readJournal = async () => [{ id: staleID, state: "waiting", selector: identity, expiresAt: 1500 }];
+  const original = f.options.control;
+  f.options.control = async req => {
+    if (req.operation === "cancel" && req.build_id === staleID) {
+      f.calls.push(req);
+      cancelled = true;
+      return { success: true, data: { build_id: staleID, state: "cancelled", expires_at: 1500, installed: false, requires_ios_confirmation: true } };
+    }
+    if (req.operation === "enqueue" && !cancelled) {
+      f.calls.push(req);
+      return { success: false, error: "INSTALL_REQUEST_CONFLICT" };
+    }
+    return original(req);
+  };
+  const result = await requestAppInstall(f.options);
+  assert.equal(result.state, "waiting");
+  assert.equal(result.buildID, id);
+  assert.ok(f.calls.some(req => req.operation === "cancel" && req.build_id === staleID));
+  assert.equal(f.calls.filter(req => req.operation === "enqueue").length, 2);
+});
+
+test("genuine waiting or handed-off conflict is never auto-cancelled and reports actionable details", async () => {
+  for (const state of ["waiting", "opening", "unconfirmed"]) {
+    const otherID = "33333333-3333-3333-3333-333333333333";
+    const f = fixture();
+    const pendingOther = { ...f.build, id: otherID, app: { ...f.build.app, build: "6" }, installation: { state: "requested" } };
+    f.options.readBuild = async value => value === otherID ? structuredClone(pendingOther) : structuredClone(f.build);
+    f.options.readJournal = async () => [{ id: otherID, state, selector: identity, expiresAt: 1800 }];
+    const original = f.options.control;
+    f.options.control = async req => {
+      if (req.operation === "enqueue") {
+        f.calls.push(req);
+        return { success: false, error: "INSTALL_REQUEST_CONFLICT" };
+      }
+      return original(req);
+    };
+    const result = await requestAppInstall(f.options);
+    assert.equal(result.code, "INSTALL_REQUEST_CONFLICT");
+    assert.equal(result.conflictingBuildID, otherID);
+    assert.equal(result.conflictingState, state);
+    assert.equal(result.resolvesAt, new Date(1800 * 1000).toISOString());
+    assert.equal(result.nextAction, "check-status");
+    assert.match(result.guidance, new RegExp(otherID));
+    assert.match(result.guidance, state === "waiting" ? /--cancel/ : /--status/);
+    assert.ok(!f.calls.some(req => req.operation === "cancel"), `${state} conflict must never be auto-cancelled`);
+  }
 });
