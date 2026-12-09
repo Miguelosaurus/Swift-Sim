@@ -19,8 +19,8 @@ swift-sim request-install --build-id <saved-build-id>
 
 Outside the project, supply `--project` or `--workspace` and `--scheme`. The helper
 requires a signed, unexpired build and a matching SDK/engine. It uses the connected
-Debug binary, or the latest verified launch history for this project, scheme,
-team and bundle. A new compiler capture is not proof of the installed version.
+Debug binary, or the latest verified launch history for this bundle, team and
+device across checkouts. A new compiler capture is not proof of the installed version.
 If history is missing or ambiguous, follow the returned action to open the Debug
 app once; do not reinstall, guess a binary, or fabricate a receipt.
 

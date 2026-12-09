@@ -63,8 +63,8 @@ private route. That is not proof that every public-tunnel install fails.
 
 The request targets the same bundle and exact currently installed Debug binary.
 When connected, it uses the engine's current identity. Otherwise it lazily reads
-the existing helper-owned launch history for this project, scheme, signing team
-and bundle. The latest unambiguous confirmed Debug binary becomes a future exact-
+the existing helper-owned launch history for this bundle, signing team and
+device across checkouts. The latest unambiguous confirmed Debug binary becomes a future exact-
 match selector, even after building the update replaces the compilation capture.
 History does not prove current reachability or authorize a different binary.
 Missing or ambiguous history requires opening the installed app once. A compiler

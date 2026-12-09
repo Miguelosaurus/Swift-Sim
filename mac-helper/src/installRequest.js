@@ -1,16 +1,21 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { NodeArtifactStore } from "./infrastructure/nodeArtifactStore.js";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
 import { canonicalProjectPath, projectRootForDescriptor } from "./liveSessionDescriptor.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATES = new Set(["waiting", "opening", "prompt-requested", "unconfirmed", "rejected", "cancelled", "expired"]);
+const MAX_NATIVE_JOURNAL_BYTES = 1024 * 1024;
 
 // Explicit, one-shot composition only. Normal helper, notification and hot-reload
 // startup never imports this module or reads/hashes a signed build for it.
-export async function requestAppInstall({ buildID, operation = "enqueue", project, workspace, scheme,
+export async function requestAppInstall({ buildID, operation = "enqueue", project, workspace, scheme, device = "",
   cwd = process.cwd(), now = () => Date.now(), readBuild, control, digest = hashArtifact,
-  listBuilds, restoreEngine = async (scope, guard) => (await import("./liveReload.js")).restoreStoppedLiveEngine({ ...scope, forInstall: true }, guard),
+  listBuilds, readDeviceBinding = readNativeDeviceBinding,
+  restoreEngine = async (scope, guard) => (await import("./liveReload.js")).restoreStoppedLiveEngine({ ...scope, forInstall: true }, guard),
   offline = async (id, operation) => (await import("./buildDelivery.js")).offlineInstallRequest(id, operation),
 } = {}) {
   try {
@@ -40,10 +45,16 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
     if ((project && workspace) || (selected ? canonicalProjectPath(selected) !== buildPath
       : isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) || (scheme && scheme !== build.scheme)) throw failure("INSTALL_SCOPE_REQUIRED");
     let history;
+    let deviceBinding;
     const readHistory = async () => history ??= await listBuilds?.() || [];
+    const readDeviceContext = async () => {
+      deviceBinding ??= await readDeviceBinding(build.app.teamID, build.app.bundleIdentifier);
+      return { device: normalizedDeviceID(device), boundDevice: normalizedDeviceID(deviceBinding?.boundDevice),
+        entryDevices: deviceBinding?.entryDevices instanceof Map ? deviceBinding.entryDevices : new Map() };
+    };
     let engine = await request({ action: "status" });
     if (engine === null) {
-      const priorIdentity = recoverableIdentity(build, await readHistory(), now());
+      const priorIdentity = recoverableIdentity(build, await readHistory(), now(), await readDeviceContext());
       try {
         const restored = await restoreEngine({ project: buildPath, scheme: build.scheme,
           ...(build.buildSettings?.length ? { buildSettings: build.buildSettings } : {}) }, async () => {
@@ -51,7 +62,8 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
           if (JSON.stringify(binding(current)) !== JSON.stringify(binding(build)) || Date.parse(current.expiresAt) <= now())
             throw failure("INSTALL_BUILD_CHANGED");
           history = await listBuilds?.() || [];
-          const freshIdentity = recoverableIdentity(build, history, now());
+          deviceBinding = undefined;
+          const freshIdentity = recoverableIdentity(build, history, now(), await readDeviceContext());
           if (JSON.stringify(freshIdentity) !== JSON.stringify(priorIdentity)) throw failure("INSTALL_RUNNING_APP_REQUIRED");
         });
         if (restored) engine = await request({ action: "status" });
@@ -73,7 +85,7 @@ export async function requestAppInstall({ buildID, operation = "enqueue", projec
     const observed = engine.data.client_identity;
     const selector = observed?.bundle_id === build.app.bundleIdentifier
       ? normalizedLiveBinaryIdentity(observed)
-      : previouslyLaunchedIdentity(build, await readHistory(), now());
+      : previouslyLaunchedIdentity(build, await readHistory(), now(), await readDeviceContext());
     if (selector.bundle_id !== build.app.bundleIdentifier) throw failure("INSTALL_RUNNING_APP_REQUIRED");
     if (selector.build_number === build.app.build) throw failure(
       observed?.bundle_id === build.app.bundleIdentifier ? "INSTALL_ALREADY_RUNNING" : "INSTALL_RUNNING_APP_REQUIRED");
@@ -142,14 +154,15 @@ async function hashArtifact(path) {
 // Reuse existing helper-owned launch receipts only when the app is disconnected.
 // This is a future exact-match selector, never a claim that a phone is reachable
 // or still running that build. A new compiler capture is not install evidence.
-function recoverableIdentity(target, builds, timestamp) {
-  try { return previouslyLaunchedIdentity(target, builds, timestamp); }
+function recoverableIdentity(target, builds, timestamp, deviceContext) {
+  try { return previouslyLaunchedIdentity(target, builds, timestamp, deviceContext); }
   catch (error) {
     if (error?.code !== "INSTALL_RUNNING_APP_REQUIRED") throw error;
     return null;
   }
 }
-function previouslyLaunchedIdentity(target, builds, timestamp) {
+function previouslyLaunchedIdentity(target, builds, timestamp, deviceContext = {}) {
+  const targetDevice = targetDeviceID(target, deviceContext);
   const candidates = [];
   for (const build of builds || []) {
     try {
@@ -157,9 +170,9 @@ function previouslyLaunchedIdentity(target, builds, timestamp) {
       const seen = Date.parse(receipt?.lastSeenAt || "");
       if (!["launch-confirmed", "verified"].includes(receipt?.state)
         || build.state !== "ready" || build.signing?.deviceInstallable !== true
-        || canonicalProjectPath(build.workspace || build.project) !== canonicalProjectPath(target.workspace || target.project)
-        || build.scheme !== target.scheme || build.app?.teamID !== target.app.teamID
-        || build.app?.bundleIdentifier !== target.app.bundleIdentifier) continue;
+        || build.app?.teamID !== target.app.teamID
+        || build.app?.bundleIdentifier !== target.app.bundleIdentifier
+        || !deviceMatches(build, targetDevice, deviceContext.entryDevices)) continue;
       const configuration = String(build.configuration).toLowerCase();
       if (configuration === "release" || (configuration === "debug" && build.liveReload?.eligible !== true)) {
         const installedAt = Date.parse(receipt.lastSeenAt || receipt.verifiedAt || "");
@@ -185,6 +198,51 @@ function previouslyLaunchedIdentity(target, builds, timestamp) {
   if (!candidates.length || candidates[0].seen === candidates[1]?.seen) throw failure("INSTALL_RUNNING_APP_REQUIRED");
   if (!candidates[0].identity) throw failure("INSTALL_DEBUG_BASELINE_REQUIRED");
   return candidates[0].identity;
+}
+function normalizedDeviceID(value) {
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 255 ? value.trim() : "";
+}
+function targetDeviceID(target, deviceContext = {}) {
+  const explicit = normalizedDeviceID(deviceContext.device);
+  const transfer = normalizedDeviceID(target.ipaTransfer?.completedDeviceUDID);
+  if (explicit && transfer && explicit !== transfer) throw failure("INSTALL_RUNNING_APP_REQUIRED");
+  return explicit || transfer || normalizedDeviceID(deviceContext.boundDevice);
+}
+function deviceMatches(build, targetDevice, entryDevices) {
+  const recorded = new Set([
+    normalizedDeviceID(build.ipaTransfer?.completedDeviceUDID),
+    normalizedDeviceID(entryDevices?.get(build.id)),
+  ].filter(Boolean));
+  if (recorded.size > 1) return false;
+  if (!targetDevice || recorded.size === 0) return true;
+  return recorded.has(targetDevice);
+}
+export function readNativeDeviceBinding(teamID, bundleIdentifier, root = join(homedir(), ".swift-sim", "native-build-delivery")) {
+  const key = createHash("sha256").update(`${teamID}:${bundleIdentifier}`).digest("hex");
+  const file = join(root, `${key}.json`);
+  try {
+    const dir = lstatSync(root);
+    if (!dir.isDirectory() || dir.isSymbolicLink() || dir.mode & 0o077 || (process.getuid && dir.uid !== process.getuid()))
+      throw failure("INSTALL_QUEUE_UNAVAILABLE");
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.mode & 0o077
+      || (process.getuid && stat.uid !== process.getuid()) || stat.size > MAX_NATIVE_JOURNAL_BYTES)
+      throw failure("INSTALL_QUEUE_UNAVAILABLE");
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema !== 1
+      || (parsed.boundDevice !== undefined && (typeof parsed.boundDevice !== "string" || parsed.boundDevice.length > 255))
+      || (parsed.entries !== undefined && (!parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries))))
+      throw failure("INSTALL_QUEUE_UNAVAILABLE");
+    const entryDevices = new Map();
+    for (const [id, entry] of Object.entries(parsed.entries || {})) {
+      const udid = normalizedDeviceID(entry?.deviceUDID);
+      if (udid) entryDevices.set(id, udid);
+    }
+    return { boundDevice: normalizedDeviceID(parsed.boundDevice), entryDevices };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { boundDevice: "", entryDevices: new Map() };
+    throw error?.code === "INSTALL_QUEUE_UNAVAILABLE" ? error : failure("INSTALL_QUEUE_UNAVAILABLE");
+  }
 }
 function failure(code) { return Object.assign(new Error(code), { code }); }
 const RECOVERY_GUIDANCE = {

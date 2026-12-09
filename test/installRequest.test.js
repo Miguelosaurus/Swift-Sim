@@ -1,10 +1,11 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { NodeAtomicFileStore } from "../mac-helper/src/infrastructure/nodeAtomicFileStore.js";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requestAppInstall } from "../mac-helper/src/installRequest.js";
+import { readNativeDeviceBinding, requestAppInstall } from "../mac-helper/src/installRequest.js";
 
 const id = "11111111-1111-1111-1111-111111111111";
 const identity = { bundle_id: "dev.test.app", bundle_version: "1", build_number: "4",
@@ -18,7 +19,9 @@ function fixture(overrides = {}) {
   const answer = state => ({ success: true, data: { build_id: id, state, expires_at: 2000, installed: false, requires_ios_confirmation: true } });
   const options = { buildID: id, cwd: "/tmp/install-fixture", now: () => 1000000,
     readBuild: async () => structuredClone(build), digest: async () => "a".repeat(64),
-    listBuilds: async () => [launchedBuild()], restoreEngine: async () => false,
+    listBuilds: async () => [launchedBuild()],
+    readDeviceBinding: () => ({ boundDevice: "", entryDevices: new Map() }),
+    restoreEngine: async () => false,
     offline: async () => ({ success: false, error: "INSTALL_REQUEST_UNAVAILABLE" }),
     control: async request => {
       calls.push(request);
@@ -227,9 +230,8 @@ function offline(f) {
   };
 }
 for (const [name, mutate] of [
+  ["wrong bundle", b => b.app.bundleIdentifier = "dev.other.app"],
   ["wrong team", b => b.app.teamID = "other"],
-  ["wrong scheme", b => b.scheme = "Other"],
-  ["wrong project", b => b.project = "/other/App.xcodeproj"],
   ["unverified", b => b.installation.state = "requested"],
   ["missing receipt", b => delete b.installation.launchFingerprint],
   ["future receipt", b => b.installation.lastSeenAt = new Date(2000000).toISOString()],
@@ -241,6 +243,91 @@ for (const [name, mutate] of [
   const b = launchedBuild(); mutate(b); f.options.listBuilds = () => [b];
   assert.equal((await requestAppInstall(f.options)).code, "INSTALL_RUNNING_APP_REQUIRED");
   assert.ok(!f.calls.some(x => x.operation === "enqueue"));
+});
+test("offline history matches same app signed from another checkout or worktree while preserving build scope", async () => {
+  const f = fixture({
+    project: "/tmp/detached-worktree-189/App.xcodeproj",
+    scheme: "App",
+    cwd: "/tmp/unrelated-caller",
+  });
+  f.build.project = "/tmp/detached-worktree-189/App.xcodeproj";
+  offline(f);
+  const fromMainCheckout = launchedBuild({ project: "/Users/dev/MainCheckout/App.xcodeproj", scheme: "App" });
+  f.options.listBuilds = () => [fromMainCheckout];
+  const queued = await requestAppInstall(f.options);
+  assert.equal(queued.state, "waiting");
+  assert.deepEqual(f.calls.at(-1).selector, identity);
+
+  // Calling with the main checkout's project against the detached build still fails the saved build's scope check.
+  const wrongScope = await requestAppInstall({ ...f.options, project: "/Users/dev/MainCheckout/App.xcodeproj" });
+  assert.equal(wrongScope.code, "INSTALL_SCOPE_REQUIRED");
+  assert.equal(f.calls.filter(x => x.operation === "enqueue").length, 1);
+
+  // A newer verified Release build of the same bundle and team from another checkout still blocks stale Debug history.
+  const newerRelease = { ...fixtureBuild(), project: "/Users/dev/ReleaseCheckout/App.xcodeproj", scheme: "AppRelease",
+    configuration: "Release", installation: { state: "verified", verifiedAt: new Date(3000).toISOString() } };
+  f.options.listBuilds = () => [fromMainCheckout, newerRelease];
+  assert.equal((await requestAppInstall(f.options)).code, "INSTALL_DEBUG_BASELINE_REQUIRED");
+  assert.equal(f.calls.filter(x => x.operation === "enqueue").length, 1);
+});
+test("offline history enforces device identity when recorded and fails closed on corrupt device binding", async t => {
+  const f = fixture({ project: "/tmp/worktree-b/App.xcodeproj", scheme: "App" });
+  f.build.project = "/tmp/worktree-b/App.xcodeproj";
+  offline(f);
+  const otherPhoneTransfer = launchedBuild({
+    project: "/Users/dev/MainCheckout/App.xcodeproj",
+    ipaTransfer: { state: "completed", completedDeviceUDID: "device-other" },
+  });
+  f.options.readDeviceBinding = () => ({ boundDevice: "device-target", entryDevices: new Map() });
+  f.options.listBuilds = () => [otherPhoneTransfer];
+  assert.equal((await requestAppInstall(f.options)).code, "INSTALL_RUNNING_APP_REQUIRED");
+  assert.ok(!f.calls.some(x => x.operation === "enqueue"));
+
+  const otherPhoneNative = launchedBuild({ project: "/Users/dev/MainCheckout/App.xcodeproj" });
+  f.options.readDeviceBinding = () => ({
+    boundDevice: "device-target",
+    entryDevices: new Map([[otherPhoneNative.id, "device-other"]]),
+  });
+  f.options.listBuilds = () => [otherPhoneNative];
+  assert.equal((await requestAppInstall(f.options)).code, "INSTALL_RUNNING_APP_REQUIRED");
+  assert.ok(!f.calls.some(x => x.operation === "enqueue"));
+
+  // A Release install on another phone does not block the bound phone's matching Debug receipt.
+  const samePhone = launchedBuild({
+    id: "33333333-3333-3333-3333-333333333333",
+    project: "/Users/dev/MainCheckout/App.xcodeproj",
+    ipaTransfer: { state: "completed", completedDeviceUDID: "device-target" },
+  });
+  const otherPhoneRelease = {
+    ...fixtureBuild(),
+    id: "44444444-4444-4444-4444-444444444444",
+    configuration: "Release",
+    installation: { state: "verified", verifiedAt: new Date(3000).toISOString() },
+    ipaTransfer: { state: "completed", completedDeviceUDID: "device-other" },
+  };
+  f.options.readDeviceBinding = () => ({ boundDevice: "device-target", entryDevices: new Map() });
+  f.options.listBuilds = () => [samePhone, otherPhoneRelease];
+  assert.equal((await requestAppInstall(f.options)).state, "waiting");
+  assert.deepEqual(f.calls.at(-1).selector, identity);
+
+  // Real native-build-delivery journal reading and fail-closed validation.
+  const root = mkdtempSync(join(tmpdir(), "swift-sim-native-binding-"));
+  chmodSync(root, 0o700);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const key = createHash("sha256").update("fixture:dev.test.app").digest("hex");
+  const journalPath = join(root, `${key}.json`);
+  writeFileSync(journalPath, JSON.stringify({
+    schema: 1,
+    boundDevice: "device-target",
+    entries: { [samePhone.id]: { deviceUDID: "device-target" } },
+  }), { mode: 0o600 });
+  const loaded = readNativeDeviceBinding("fixture", "dev.test.app", root);
+  assert.equal(loaded.boundDevice, "device-target");
+  assert.equal(loaded.entryDevices.get(samePhone.id), "device-target");
+
+  writeFileSync(journalPath, "{", { mode: 0o600 });
+  f.options.readDeviceBinding = (team, bundle) => readNativeDeviceBinding(team, bundle, root);
+  assert.equal((await requestAppInstall(f.options)).code, "INSTALL_QUEUE_UNAVAILABLE");
 });
 test("latest verified launch wins, ties refuse, a confirmed target never falls back to an older build", async () => {
   const f = fixture(); offline(f);
@@ -259,7 +346,10 @@ test("latest verified launch wins, ties refuse, a confirmed target never falls b
   assert.equal((await requestAppInstall(f.options)).code, "INSTALL_RUNNING_APP_REQUIRED");
 });
 test("connected app and status/cancel/duplicate do not scan launch history", async () => {
-  const f = fixture({ listBuilds: () => { throw Error("unexpected history scan"); } });
+  const f = fixture({
+    listBuilds: () => { throw Error("unexpected history scan"); },
+    readDeviceBinding: () => { throw Error("unexpected device binding scan"); },
+  });
   assert.equal((await requestAppInstall(f.options)).state, "waiting");
   for (const operation of ["status", "cancel"]) {
     f.options.operation = operation; f.options.control = () => f.answer("cancelled");
