@@ -13,7 +13,8 @@ enum AppTestingHandoffTests {
         precondition(handoff.receipt(from: callback, now: now) == nil)
         let ready = URL(string: callback.absoluteString + "&status=ready")!
         precondition(handoff.receipt(from: ready, now: now) == .returned)
-        precondition(handoff.receipt(from: ready, now: now.addingTimeInterval(91)) == nil)
+        precondition(handoff.receipt(from: ready, now: now.addingTimeInterval(180)) == .returned)
+        precondition(handoff.receipt(from: ready, now: now.addingTimeInterval(181)) == nil)
         precondition(handoff.receipt(from: ready, now: now.addingTimeInterval(-1)) == nil)
         let failed = URL(string: callback.absoluteString + "&status=failed")!
         precondition(handoff.receipt(from: failed, now: now) == .failed)

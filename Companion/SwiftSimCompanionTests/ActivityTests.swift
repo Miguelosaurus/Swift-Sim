@@ -266,6 +266,52 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testRunnerPrecheckAndPostPreparationApprovalRetryTransientStartupAndKeepAuth() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let id = UUID().uuidString.lowercased()
+        let initialExpiry = Date().timeIntervalSince1970 + 30
+        let extendedExpiry = Date().timeIntervalSince1970 + 300
+        let item = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: initialExpiry, state: "pending", minutes: 10)
+        var readinessChecks = 0
+        var authentications = 0
+        var posts = 0
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.httpMethod == "GET", request.url?.query()?.contains("runnerMinutes=") == true {
+                readinessChecks += 1
+                // Check 1 (pre-check): cold with extended expiry. Check 2 (after return): briefly still cold. Check 3: ready.
+                let outcome = readinessChecks < 3 ? "runner-preparation-required" : "runner-ready"
+                let payload: [String: Any] = ["macID": "installation-one", "outcome": outcome, "expiresAt": extendedExpiry]
+                return (try JSONSerialization.data(withJSONObject: payload), self.response(request))
+            }
+            if request.httpMethod == "POST" {
+                posts += 1
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+
+        let precheck = try await center.testingRunnerState(item, macID: "installation-one")
+        XCTAssertEqual(precheck, .preparationRequired(expiresAt: extendedExpiry))
+
+        let approved = try await center.approveTesting(
+            item,
+            macID: "installation-one",
+            afterPreparation: true,
+            isPresented: { true },
+            authenticate: { _ in authentications += 1; return true },
+            sleep: { _ in }
+        ) { _ in }
+        XCTAssertEqual(readinessChecks, 3)
+        XCTAssertEqual(authentications, 1)
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(approved.expiresAt, extendedExpiry)
+    }
+
+    @MainActor
     func testTestingApprovalRejectsAnExpiredRequestOrAChangedPairing() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }

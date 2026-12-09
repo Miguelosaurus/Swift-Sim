@@ -4,9 +4,10 @@
 
 Checked November 29, 2026 through App Store Connect. Companion **0.6.15 (23.1)**
 is ready for internal testing and its external submission is **Waiting for
-Review**. Swift Sim 0.6.23 matches offline foreground install history by bundle,
-signing team, and device across checkouts. The 0.6.22 Companion candidate (build 24)
-works with this update.
+Review**. Swift Sim 0.6.24 unifies app-testing approval under one Allow testing
+button with automatic cold-runner preparation and bounded pending expiry extension.
+The 0.6.24 Companion candidate is build 25; Companion 0.6.22 remains compatible
+with the 0.6.24 Mac helper.
 
 ## Beta Description
 

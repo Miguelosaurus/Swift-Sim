@@ -128,9 +128,12 @@ The phone notification identifies the app and offers **Allow Testing**. A
 normal tap opens Swift Sim's confirmation. The notification action starts the
 same flow. When the runner is ready, confirm once with Face ID, Touch ID or your
 iPhone passcode while staying in Swift Sim. If the runner needs a cold start,
-tap **Prepare testing app** first. iOS may require its UI Automation passcode
-during that separate setup, especially after a restart. Once you return, tap
-**Allow testing** to approve the exact request in Swift Sim. A push receipt, a link or a
+Swift Sim notes this on the approval screen before you tap **Allow testing**,
+keeps the pending request alive during preparation (up to fifteen minutes from
+creation), opens the testing app so iOS can finish UI Automation authorization,
+and continues approval automatically when Swift Sim reopens. When the runner is
+already prepared for the selected duration, **Allow testing** skips preparation
+and stays in Swift Sim. A push receipt, a link or a
 callback alone grants no input. The helper verifies the current Mac pairing,
 selected notification registration, app and request before admitting a session.
 Requests expire after five minutes and are consumed once. Approval retries are

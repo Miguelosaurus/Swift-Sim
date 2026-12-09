@@ -4,6 +4,10 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.24 - 2026-12-09
+
+- Unify app-testing approval under a single **Allow testing** button: pre-check runner readiness, explain upfront when iOS must open the testing app for UI Automation authorization, extend pending request expiry during preparation (capped at 15 minutes from creation), skip preparation when the runner is already ready, and resume authenticated approval automatically on return.
+
 ## 0.6.23 - 2026-12-09
 
 - Match offline `request-install` launch history by bundle ID, signing team, and recorded device identity across checkouts and worktrees while keeping the saved build's own project/scheme scope check intact.
