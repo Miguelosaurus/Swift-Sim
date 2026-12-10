@@ -48,8 +48,13 @@ export function createDeviceBuildArtifactRetentionCompatibility({ deviceBuildSto
     queue: createLiveDeliveryQueue(queueOptions),
     references: createNodeCompilerCacheReferences({ manifestPath: join(stateRoot, "live", "compilations.json"), commandRunner, environmentNames: () => Object.keys(process.env) }),
     storage: createNodeCompilerCacheStorage(artifactStore),
-    // Do not wait behind a real hot reload just to reclaim cache space.
-    withEngineLock: (/** @type {() => unknown} */ operation) => withLiveEngineLifecycleLock(operation, { waitMs: 0 }),
+    // Wait briefly so sub-second helper polls do not defer reclamation, without
+    // queuing behind a long-running build or hot-reload compile.
+    lockWaitMs: 1_500,
+    withEngineLock: (
+      /** @type {() => unknown} */ operation,
+      /** @type {{ waitMs?: number }} */ { waitMs = 1_500 } = {},
+    ) => withLiveEngineLifecycleLock(operation, { waitMs }),
     rollbackProtectedBuildIDs: () => legacyBuildIDs(join(stateRoot, "device-builds.json")),
     now: () => clock.now().toISOString(),
   });

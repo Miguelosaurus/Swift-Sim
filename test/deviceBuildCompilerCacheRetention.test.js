@@ -504,3 +504,69 @@ test("network/process observation failure aborts cleanup, and malformed live man
   const reader = createNodeCompilerCacheReferences({ manifestPath: path });
   assert.throws(() => reader.read());
 });
+
+test("bounded lock wait clears brief contention across multiple caches and persistent lock contention reports deferred reason", async (t) => {
+  const f = fixture(t);
+  const first = f.build();
+  const second = f.build();
+  f.build();
+  f.build();
+  const observedWaits = [];
+  const queue = createLiveDeliveryQueue({
+    rootPath: join(f.root, "queue"),
+    identity: () => ({ startToken: "fixture-process" }),
+  });
+  let release;
+  let entered;
+  const started = new Promise((resolve) => {
+    entered = resolve;
+  });
+  const hold = queue.withRetentionSnapshot(async () => {
+    entered();
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+  });
+  await started;
+  setTimeout(() => release(), 40);
+  const service = createCompilerCacheRetention({
+    ...f.options,
+    queue,
+    lockWaitMs: 1_500,
+    withEngineLock: async (operation, opts) => {
+      observedWaits.push(opts?.waitMs);
+      return operation();
+    },
+  });
+  const cleared = await service.reconcile();
+  await hold;
+  assert.equal(cleared.pruned, 2);
+  assert.equal(cached(first), false);
+  assert.equal(cached(second), false);
+  assert.deepEqual(observedWaits, [1_500, 1_500]);
+
+  const third = f.build();
+  const fourth = f.build();
+  f.build();
+  f.build();
+  const busyWaits = [];
+  const busyService = createCompilerCacheRetention({
+    ...f.options,
+    lockWaitMs: 1_500,
+    withEngineLock: async (_operation, opts) => {
+      busyWaits.push(opts?.waitMs);
+      throw Object.assign(new Error("busy"), { code: "SWIFT_SIM_LIVE_ENGINE_BUSY" });
+    },
+  });
+  const deferred = await busyService.reconcile();
+  assert.equal(deferred.pruned, 0);
+  assert.equal(deferred.results.length, 4);
+  assert.deepEqual(busyWaits, [1_500, 0, 0, 0]);
+  for (const item of deferred.results) {
+    assert.equal(item.status, "deferred");
+    assert.equal(item.code, "SWIFT_SIM_LIVE_ENGINE_BUSY");
+    assert.match(item.reason, /lifecycle lock is busy/i);
+  }
+  assert.equal(cached(third), true);
+  assert.equal(cached(fourth), true);
+});
