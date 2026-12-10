@@ -89,12 +89,12 @@ export function createLiveDeliveryQueue({
     // Reclamation takes engine -> queue -> selected build-store locks. Holding
     // this read lease prevents enqueue/rebase/revocation from changing the
     // referenced binaries while a compiler workspace is detached.
-    async withRetentionSnapshot(operation) {
+    async withRetentionSnapshot(operation, { waitMs = 0 } = {}) {
       if (!locks && typeof identity !== "function") throw queueError("QUEUE_LOCK_AUTHORITY_REQUIRED");
       assertPrivatePath(root, "directory");
       ensureDirectoryModeSync(root, 0o700);
       locks ||= new NodeLockManager({ identity, fileStore });
-      return locks.withLock({ path: join(root, "queue.lock"), waitMs: 0, staleAfterMs: 1_000, ownerMode: 0o600 }, async () => {
+      return locks.withLock({ path: join(root, "queue.lock"), waitMs, staleAfterMs: 1_000, ownerMode: 0o600 }, async () => {
         const journal = read();
         return operation(compilerCacheReferences(journal));
       });
