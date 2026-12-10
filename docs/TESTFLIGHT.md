@@ -4,9 +4,10 @@
 
 Checked November 29, 2026 through App Store Connect. Companion **0.6.15 (23.1)**
 is ready for internal testing and its external submission is **Waiting for
-Review**. Swift Sim 0.6.25 restores build-ready notifications for signed builds
-and queued foreground installs, and supersedes stale waiting install requests.
-The 0.6.24 Companion build (build 25) works with this update.
+Review**. Swift Sim 0.6.26 waits briefly for retention locks with explicit
+deferred reasons and reports when the paired iPhone is offline in Tailscale
+during a waiting hot reload. The 0.6.24 Companion build (build 25) works with
+this update.
 
 ## Beta Description
 

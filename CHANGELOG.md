@@ -4,6 +4,11 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.26 - 2026-12-09
+
+- Wait briefly (1.5s) for live-engine and queue locks during automatic and manual compiler-cache retirement so sub-second helper polls do not defer cleanup, and report safe `code` and `reason` details when a cache is deferred.
+- Report `ENABLE_PHONE_TAILSCALE` / `LIVE_PHONE_TAILSCALE_OFFLINE` and send a single phone alert when a waiting hot reload is blocked by the exact paired iPhone being offline in Tailscale, while keeping the edit queued to apply on reconnect.
+
 ## 0.6.25 - 2026-12-09
 
 - Restore build-ready phone notifications for direct `swift-sim build-device` runs and `request-install` `waiting` queues while keeping `deliver-change --install auto` deferred during native installation.
