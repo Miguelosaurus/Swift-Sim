@@ -19,7 +19,7 @@ export function activityLiveDeliveryView(queue) {
 
 export function createActivityService({ store, provider = createApnsProvider(), getPairing, listBuilds = () => [], listLiveDeliveries = () => [], wakeLiveReadiness = () => {}, readInstallPresentations = () => new Map(), now = () => Date.now() } = {}) {
   if (!store || typeof getPairing !== "function") throw new TypeError("Activity service requires a store and current pairing authority.");
-  let running; let refreshing; let deliveryStatuses = {}; let statusEpoch = ""; let statusAt = 0; let stopped = false; const cancellation = new AbortController();
+  let running; let refreshing; let deliveryStatuses = {}; let statusEpoch = ""; let statusAt = 0; let stopped = false; const cancellation = new AbortController(); const tailscaleNotified = new Set();
   function authority() {
     const value = getPairing();
     if (!value || !/^[a-f0-9]{64}$/.test(value.epoch || "") || typeof value.installationId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(value.installationId)) throw new Error("Activity pairing authority is unavailable.");
@@ -36,7 +36,7 @@ export function createActivityService({ store, provider = createApnsProvider(), 
       const builds = listBuilds();
       const liveDeliveries = listLiveDeliveries();
       if (liveDeliveries.some(record => LIVE_PENDING.has(record.state) && LIVE_UNCONFIRMED.has(record.readiness?.code))) wakeLiveReadiness();
-      const { entries, observations, presentations } = activitySnapshotEvents({ builds, installations: readInstallPresentations(builds), liveDeliveries, previous: snapshot.observations, knownEvents: snapshot.events, now: now() });
+      const { entries, observations, presentations } = activitySnapshotEvents({ builds, installations: readInstallPresentations(builds), liveDeliveries, previous: snapshot.observations, knownEvents: snapshot.events, tailscaleNotified, now: now() });
       await store.sync({ entries, observations, epoch: pairing.epoch, providerGeneration: status.generation, notifyReady: status.configured === true, isCurrent: () => authority().epoch === pairing.epoch });
       deliveryStatuses = presentations; statusEpoch = pairing.epoch; statusAt = now();
       return { pairing, status };
@@ -123,7 +123,7 @@ export function activityBuildView(state) {
   }));
 }
 
-export function activitySnapshotEvents({ builds = [], liveDeliveries = [], installations = new Map(), previous = {}, knownEvents = [], now = Date.now() } = {}) {
+export function activitySnapshotEvents({ builds = [], liveDeliveries = [], installations = new Map(), previous = {}, knownEvents = [], tailscaleNotified, now = Date.now() } = {}) {
   const entries = []; const observations = {}; const current = [];
   function add(key, event) {
     current.push(event);
@@ -163,7 +163,8 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     const title = (text) => targetAppName ? `${targetAppName} — ${text}` : text;
     const cohortId = activityEventId(["live-cohort", record.scope?.appIdentity || "", record.scope?.binaryIdentity || record.requestId]);
     const base = { appId: presentation.appId, intentAt: parseTime(record.createdAt, now), cohortId, ...(targetAppName ? { targetAppName } : {}), requestId: record.requestId, time: parseTime(record.updatedAt || record.createdAt, now), state: String(record.state || "unknown") };
-    const fault = record.readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING"].includes(record.readiness.code);
+    const phoneTailscaleOffline = record.readiness?.code === "LIVE_PHONE_TAILSCALE_OFFLINE";
+    const fault = record.readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING", "LIVE_PHONE_TAILSCALE_OFFLINE"].includes(record.readiness.code);
     if (LIVE_PENDING.has(record.state) && LIVE_UNCONFIRMED.has(record.readiness?.code)) {
       add(`live:${record.requestId}`, { ...base, state: record.readiness.code, kind: "queued", title: title("Checking Mac status"), message: "Swift Sim is waiting for a current delivery status from your Mac.", notify: false });
     }
@@ -173,6 +174,24 @@ export function activitySnapshotEvents({ builds = [], liveDeliveries = [], insta
     }
     else if (LIVE_PENDING.has(record.state) && ["QUEUE_PREDECESSOR_PENDING", "QUEUE_AMBIGUOUS_PREDECESSOR"].includes(record.reasonCode)) {
       add(`live:${record.requestId}`, { ...base, state: record.reasonCode, kind: "queued", title: title("Waiting for an earlier update"), message: "Swift Sim is checking the result of an earlier update.", notify: false });
+    }
+    else if (LIVE_PENDING.has(record.state) && phoneTailscaleOffline && ["waiting-for-device", "waiting-for-foreground"].includes(record.state) && /^[a-f0-9]{64}$/.test(record.preparedPatch?.patchDigest || "")) {
+      const alreadyNotified = tailscaleNotified?.has(record.requestId) === true;
+      if (tailscaleNotified && !alreadyNotified) {
+        if (tailscaleNotified.size >= 256) tailscaleNotified.delete(tailscaleNotified.values().next().value);
+        tailscaleNotified.add(record.requestId);
+      }
+      add(`live:${record.requestId}`, {
+        ...base,
+        state: "LIVE_PHONE_TAILSCALE_OFFLINE",
+        time: parseTime(record.readiness.changedAt, base.time),
+        kind: "attention",
+        deliveryCode: "NEEDS_ATTENTION",
+        deliveryAction: "open-app",
+        title: title("Turn on Tailscale"),
+        message: "Your iPhone isn't connected to Tailscale. Turn it on, then open the app.",
+        notify: !alreadyNotified,
+      });
     }
     else if (LIVE_PENDING.has(record.state)) {
       const waiting = ["waiting-for-device", "waiting-for-foreground"].includes(record.state) && /^[a-f0-9]{64}$/.test(record.preparedPatch?.patchDigest || "");

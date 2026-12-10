@@ -147,9 +147,10 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
           : first.preparedPatch?.addedStateProtocol === 1 && observed.clientPresent && observed.addedStateClient === false ? "LIVE_CLIENT_UPDATE_REQUIRED"
           : observed.clientPresent && observed.supportsReceipts === false ? "LIVE_CLIENT_UPDATE_REQUIRED"
           : observed.clientPresent && !observed.matchesBinary ? "LIVE_TARGET_APP_MISMATCH"
+          : !observed.clientPresent && observed.phoneTailscaleOffline === true ? "LIVE_PHONE_TAILSCALE_OFFLINE"
           : "LIVE_READY";
         await queue.observeWorker?.({ workerId, scope: first.scope, code, engineReachable: observed.engineReachable === true || observed.engineAvailable === true }).catch(() => {});
-        if (code !== "LIVE_READY" && !["LIVE_COMPILER_CONTEXT_UNAVAILABLE", "LIVE_SIGNING_UNAVAILABLE"].includes(code)) continue;
+        if (code !== "LIVE_READY" && !["LIVE_COMPILER_CONTEXT_UNAVAILABLE", "LIVE_SIGNING_UNAVAILABLE", "LIVE_PHONE_TAILSCALE_OFFLINE"].includes(code)) continue;
         const matched = observed.matchesBinary === true;
         let scope = first.scope;
         if (matched && observed.scope?.sessionIdentity !== first.scope.sessionIdentity) {
@@ -183,7 +184,7 @@ export function createLiveDeliveryRuntime({ queue = createLiveDeliveryQueue(), a
         const waitingState = matched && observed.connected ? "waiting-for-foreground" : "waiting-for-device";
         // A compiler/signing fault cannot prevent reconciliation or application
         // of bytes already prepared and verified for this exact request.
-        if (code !== "LIVE_READY") {
+        if (code !== "LIVE_READY" && code !== "LIVE_PHONE_TAILSCALE_OFFLINE") {
           const next = records.find((record) => sameScope(record.scope, scope) && INCOMPLETE.has(record.state)
             && !["applying", "applied"].includes(record.state) && !record.claim && (!record.preparedPatch || canApply));
           if (!next?.preparedPatch) continue;
@@ -274,17 +275,19 @@ export function projectLiveDelivery(record, readiness) {
   if (state === "refreshed") return deliveryEnvelope({ outcome: "hot-reloaded", message: "Hot reloaded successfully. The running Debug app acknowledged this edit and refreshed.", delivery: { kind: "live", requestId: record.requestId, revision: record.proof.revision }, timing: { totalMs: Math.max(0, record.updatedAt - record.createdAt) } });
   if (INCOMPLETE.has(state)) {
     const prepared = Boolean(record.preparedPatch);
-    const readinessFault = readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING"].includes(readiness.code);
+    const phoneTailscaleOffline = readiness?.code === "LIVE_PHONE_TAILSCALE_OFFLINE";
+    const readinessFault = readiness && !["LIVE_READY", "LIVE_PREPARING", "LIVE_READINESS_CHECKING", "LIVE_PHONE_TAILSCALE_OFFLINE"].includes(readiness.code);
     const waitingForPredecessor = ["QUEUE_PREDECESSOR_PENDING", "QUEUE_AMBIGUOUS_PREDECESSOR"].includes(record.reasonCode);
-    const normalWaiting = !readinessFault && !waitingForPredecessor && ["queued", "compiling", "waiting-for-device", "waiting-for-foreground"].includes(state);
-    const guidanceCode = readinessFault ? (["LIVE_CAPTURE_MISMATCH", "LIVE_TARGET_APP_MISMATCH"].includes(readiness.code) ? "CHECK_MATCHING_BUILD" : "CHECK_MAC") : state === "applied" ? "WAIT_FOR_REFRESH" : state === "applying" || waitingForPredecessor ? "WAIT_FOR_APPLICATION" : prepared ? "OPEN_TARGET_APP" : "PREPARING_UPDATE";
+    const normalWaiting = !readinessFault && !phoneTailscaleOffline && !waitingForPredecessor && ["queued", "compiling", "waiting-for-device", "waiting-for-foreground"].includes(state);
+    const guidanceCode = readinessFault ? (["LIVE_CAPTURE_MISMATCH", "LIVE_TARGET_APP_MISMATCH"].includes(readiness.code) ? "CHECK_MATCHING_BUILD" : "CHECK_MAC") : state === "applied" ? "WAIT_FOR_REFRESH" : state === "applying" || waitingForPredecessor ? "WAIT_FOR_APPLICATION" : prepared && phoneTailscaleOffline ? "ENABLE_PHONE_TAILSCALE" : prepared ? "OPEN_TARGET_APP" : "PREPARING_UPDATE";
     const message = readinessFault ? readinessMessage(readiness.code)
       : waitingForPredecessor ? "Swift Sim is checking the result of an earlier update for this app."
       : state === "applied" ? "The edit was applied; its matching refresh acknowledgement is still pending."
       : state === "applying" ? "Swift Sim is applying this request and waiting for its matching native acknowledgement."
+      : prepared && phoneTailscaleOffline ? "Your iPhone isn't connected to Tailscale. Turn it on, then open the app."
       : prepared ? "The update is ready and waiting for the target Debug app. Open it when ready and allow a few seconds for foreground reconnection and application. Waiting while you use another app or are offline is normal."
       : "The edit is queued and can be prepared while you use other apps. Return to the target Debug app when ready; application requires it to reconnect in the foreground.";
-    return deliveryEnvelope({ outcome: "queued", message, reasonCode: readinessFault ? readiness.code : record.reasonCode || "LIVE_DELIVERY_PENDING", delivery: { kind: "pending", requestId: record.requestId, state, prepared, normalWaiting, guidanceCode, ...(readiness ? { readiness } : {}), requiredAppState: "foreground-ready", expiresAt: new Date(record.expiresAt).toISOString() }, timing: { totalMs: Math.max(0, record.updatedAt - record.createdAt) } });
+    return deliveryEnvelope({ outcome: "queued", message, reasonCode: readinessFault || (prepared && phoneTailscaleOffline) ? readiness.code : record.reasonCode || "LIVE_DELIVERY_PENDING", delivery: { kind: "pending", requestId: record.requestId, state, prepared, normalWaiting, guidanceCode, ...(readiness ? { readiness } : {}), requiredAppState: "foreground-ready", expiresAt: new Date(record.expiresAt).toISOString() }, timing: { totalMs: Math.max(0, record.updatedAt - record.createdAt) } });
   }
   const code = safeCode(record.reasonCode, state === "uncertain" ? "QUEUE_APPLY_UNCONFIRMED" : `QUEUE_${String(state).toUpperCase()}`);
   const message = state === "uncertain" ? "The edit's application could not be confirmed. Swift Sim will reconcile a matching receipt without applying it again."
