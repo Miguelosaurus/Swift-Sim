@@ -2097,6 +2097,63 @@ function discoverTailnet() {
   return { command: "", prefix: [], socket: "", host: "" };
 }
 
+let cachedTailscalePeerStatus = { at: 0, parsed: null };
+export function isPairedPhoneTailscaleOffline({
+  phoneHost,
+  profilePath = join(homedir(), ".swift-sim", "app-control", "profile.json"),
+  readTailscaleStatus,
+  now = () => Date.now(),
+} = {}) {
+  try {
+    const ip = validTailnetIPv4(phoneHost !== undefined ? phoneHost : readPairedPhoneTailscaleIP(profilePath));
+    if (!ip) return false;
+    let parsed;
+    if (typeof readTailscaleStatus === "function") {
+      parsed = readTailscaleStatus();
+    } else {
+      const time = now();
+      if (time - cachedTailscalePeerStatus.at < 10_000) {
+        parsed = cachedTailscalePeerStatus.parsed;
+      } else {
+        const tailnet = discoverTailnet();
+        if (!tailnet.command) {
+          cachedTailscalePeerStatus = { at: time, parsed: null };
+          return false;
+        }
+        const status = spawnSync(tailnet.command, [...tailnet.prefix, "status", "--json"], {
+          encoding: "utf8",
+          timeout: 2_000,
+        });
+        parsed = status.status === 0 ? JSON.parse(status.stdout) : null;
+        cachedTailscalePeerStatus = { at: time, parsed };
+      }
+    }
+    if (parsed?.Self?.Online !== true || !parsed?.Peer || typeof parsed.Peer !== "object") return false;
+    const match = Object.values(parsed.Peer).find(
+      (peer) => Array.isArray(peer?.TailscaleIPs) && peer.TailscaleIPs.includes(ip),
+    );
+    return match?.Online === false;
+  } catch {
+    return false;
+  }
+}
+
+function readPairedPhoneTailscaleIP(profilePath) {
+  try {
+    const dir = lstatSync(dirname(profilePath));
+    const stat = lstatSync(profilePath);
+    if (
+      !dir.isDirectory() || dir.isSymbolicLink() || (dir.mode & 0o077)
+      || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077)
+      || stat.size > 65536
+      || (typeof process.getuid === "function" && (dir.uid !== process.getuid() || stat.uid !== process.getuid()))
+    ) return "";
+    return String(JSON.parse(readFileSync(profilePath, "utf8"))?.host || "");
+  } catch {
+    return "";
+  }
+}
+
 function isPrivateForwardConfigured(tailnet) {
   if (!tailnet.command || !tailnet.socket) return false;
   const status = spawnSync(

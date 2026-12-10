@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createActivityStore, activityEventId } from "../mac-helper/src/activityStore.js";
 import { createActivityService, activitySnapshotEvents, activityBuildView, activityLiveDeliveryView } from "../mac-helper/src/activityService.js";
+import { isPairedPhoneTailscaleOffline } from "../mac-helper/src/liveReload.js";
+import { projectLiveDelivery } from "../mac-helper/src/liveDeliveryRuntime.js";
+import { validateDeliveryEnvelope } from "../mac-helper/src/changeDeliveryContract.js";
 import { NodeAtomicFileStore } from "../mac-helper/src/infrastructure/nodeAtomicFileStore.js";
 import { NodeLockManager } from "../mac-helper/src/infrastructure/nodeLockManager.js";
 
@@ -561,4 +564,69 @@ test("waiting foreground install request alerts phone as build-ready while hande
     assert.equal(service.feed().events.find(e => e.buildId === "opening-build")?.kind, "queued");
     assert.deepEqual(f.sent.map(input => input.payload.buildId), ["waiting-build"]);
   } finally { await service.stop(); f.cleanup(); }
+});
+
+test("waiting hot reload reports exact paired phone Tailscale offline once without repeats and keeps request queued", async () => {
+  const peerStatus = (phoneOnline, selfOnline = true) => ({
+    Self: { Online: selfOnline },
+    Peer: {
+      other: { OS: "iOS", Online: false, TailscaleIPs: ["100.64.0.99"] },
+      phone: { OS: "iOS", Online: phoneOnline, TailscaleIPs: ["100.64.0.42"] },
+    },
+  });
+  assert.equal(isPairedPhoneTailscaleOffline({ phoneHost: "100.64.0.42", readTailscaleStatus: () => peerStatus(false) }), true);
+  assert.equal(isPairedPhoneTailscaleOffline({ phoneHost: "100.64.0.42", readTailscaleStatus: () => peerStatus(true) }), false);
+  assert.equal(isPairedPhoneTailscaleOffline({ phoneHost: "100.64.0.42", readTailscaleStatus: () => peerStatus(false, false) }), false);
+  assert.equal(isPairedPhoneTailscaleOffline({ phoneHost: "", readTailscaleStatus: () => peerStatus(false) }), false);
+
+  const f = fixture();
+  try {
+    await f.service.runOnce();
+    await f.register();
+    f.advance();
+    const record = { ...f.live("tailscale-offline-req", "waiting-for-device"), targetAppName: "Zenics", expiresAt: f.now() + 60_000 };
+    const offlineReadiness = { code: "LIVE_PHONE_TAILSCALE_OFFLINE", changedAt: f.now() };
+    const projectedOffline = projectLiveDelivery(record, { code: "LIVE_PHONE_TAILSCALE_OFFLINE" });
+    assert.equal(validateDeliveryEnvelope(projectedOffline).valid, true);
+    assert.equal(projectedOffline.outcome, "queued");
+    assert.equal(projectedOffline.delivery.normalWaiting, false);
+    assert.equal(projectedOffline.delivery.guidanceCode, "ENABLE_PHONE_TAILSCALE");
+    assert.equal(projectedOffline.message, "Your iPhone isn't connected to Tailscale. Turn it on, then open the app.");
+
+    const projectedNormal = projectLiveDelivery(record, { code: "LIVE_READY" });
+    assert.equal(projectedNormal.delivery.normalWaiting, true);
+    assert.equal(projectedNormal.delivery.guidanceCode, "OPEN_TARGET_APP");
+
+    f.setLive([{ ...record, readiness: offlineReadiness }]);
+    await f.service.runOnce();
+    f.advance(2_000);
+    await f.service.runOnce();
+    const alerts = () => f.sent.filter(item => item.payload.requestId === record.requestId);
+    assert.equal(alerts().length, 1);
+    assert.equal(alerts()[0].payload.aps.alert.body, "Your iPhone isn't connected to Tailscale. Turn it on, then open the app.");
+    const status = f.service.feed().deliveryStatus;
+    assert.equal(status.schemaVersion, 1);
+    const event = f.service.feed().events.find(e => e.requestId === record.requestId);
+    assert.equal(event?.kind, "attention");
+    assert.equal(event?.state, "LIVE_PHONE_TAILSCALE_OFFLINE");
+    assert.equal(event?.message, "Your iPhone isn't connected to Tailscale. Turn it on, then open the app.");
+    const projected = activitySnapshotEvents({
+      builds: [],
+      liveDeliveries: [{ ...record, appId: "app-one", readiness: offlineReadiness }],
+      now: f.now(),
+    });
+    assert.equal(projected.entries[0]?.deliveryCode, "NEEDS_ATTENTION");
+    assert.equal(projected.entries[0]?.deliveryAction, "open-app");
+
+    // Flapping online then offline for the same waiting edit never repeats the push.
+    f.advance(2_000);
+    f.setLive([{ ...record, readiness: { code: "LIVE_READY", changedAt: f.now() } }]);
+    await f.service.runOnce();
+    f.advance(2_000);
+    f.setLive([{ ...record, readiness: { code: "LIVE_PHONE_TAILSCALE_OFFLINE", changedAt: f.now() } }]);
+    await f.service.runOnce();
+    f.advance(2_000);
+    await f.service.runOnce();
+    assert.equal(alerts().length, 1);
+  } finally { await f.service.stop(); f.cleanup(); }
 });

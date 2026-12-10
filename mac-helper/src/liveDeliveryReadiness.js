@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { ensureDirectoryModeSync } from "./infrastructure/nodeAtomicFileStore.js";
 import { NodeLockManager } from "./infrastructure/nodeLockManager.js";
 
-const READINESS_CODES = new Set(["LIVE_READY", "LIVE_ENGINE_UNAVAILABLE", "LIVE_ENGINE_UPDATE_REQUIRED", "LIVE_CLIENT_UPDATE_REQUIRED", "LIVE_CAPTURE_MISMATCH", "LIVE_CAPTURE_UNAVAILABLE", "LIVE_TARGET_APP_MISMATCH", "LIVE_COMPILER_CONTEXT_UNAVAILABLE", "LIVE_SIGNING_UNAVAILABLE"]);
+const READINESS_CODES = new Set(["LIVE_READY", "LIVE_PHONE_TAILSCALE_OFFLINE", "LIVE_ENGINE_UNAVAILABLE", "LIVE_ENGINE_UPDATE_REQUIRED", "LIVE_CLIENT_UPDATE_REQUIRED", "LIVE_CAPTURE_MISMATCH", "LIVE_CAPTURE_UNAVAILABLE", "LIVE_TARGET_APP_MISMATCH", "LIVE_COMPILER_CONTEXT_UNAVAILABLE", "LIVE_SIGNING_UNAVAILABLE"]);
 const WRITE_OPTIONS = Object.freeze({ mode: 0o600, createParentMode: 0o700, replace: true, syncDirectory: true });
 
 // Independent, bounded advisory metadata. Source intent and native receipt

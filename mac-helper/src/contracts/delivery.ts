@@ -44,6 +44,7 @@ export interface PendingDelivery {
   normalWaiting?: boolean;
   guidanceCode?:
     | "OPEN_TARGET_APP"
+    | "ENABLE_PHONE_TAILSCALE"
     | "PREPARING_UPDATE"
     | "WAIT_FOR_APPLICATION"
     | "WAIT_FOR_REFRESH"
@@ -53,6 +54,7 @@ export interface PendingDelivery {
   readiness?: {
     code:
       | "LIVE_READY"
+      | "LIVE_PHONE_TAILSCALE_OFFLINE"
       | "LIVE_PREPARING"
       | "LIVE_READINESS_CHECKING"
       | "LIVE_WORKER_UNAVAILABLE"

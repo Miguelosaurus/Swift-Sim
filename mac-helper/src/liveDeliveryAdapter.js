@@ -4,14 +4,14 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { canonicalProjectPath } from "./liveSessionDescriptor.js";
 import { normalizedLiveBinaryIdentity, liveBinaryMatches } from "./liveBinaryIdentity.js";
-import { prepareQueuedLivePatchAsync, cleanupQueuedLiveArtifacts, queuedLiveEngineControl, validateCompleteQueuedLivePatchCoverage, sealCompleteQueuedLivePatch, CLASSIFIER_VERSION } from "./liveReload.js";
+import { prepareQueuedLivePatchAsync, cleanupQueuedLiveArtifacts, queuedLiveEngineControl, validateCompleteQueuedLivePatchCoverage, sealCompleteQueuedLivePatch, isPairedPhoneTailscaleOffline, CLASSIFIER_VERSION } from "./liveReload.js";
 import { normalizeReplacementProof, replacementCoverageDigest, verifyReplacementProofReceipt, REPLACEMENT_PROOF_CAPABILITY } from "./replacementProof.js";
 import { withLiveEngineLifecycleLock } from "./liveEngineLifecycleLock.js";
 
 const LIVE_ROOT = join(homedir(), ".swift-sim", "live");
 const REQUIRED_CAPABILITIES = ["prepared-delivery-v1", "receipt-v1", "replacement-proof-v2"];
 
-export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "compilations.json"), control = queuedLiveEngineControl, compile = prepareQueuedLivePatchAsync, lock = withLiveEngineLifecycleLock, now = () => Date.now(), wait = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "compilations.json"), control = queuedLiveEngineControl, compile = prepareQueuedLivePatchAsync, lock = withLiveEngineLifecycleLock, checkPhoneTailscaleOffline = isPairedPhoneTailscaleOffline, now = () => Date.now(), wait = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   let inspectionCache;
   function captureVersion() {
     const stats = lstatSync(manifestPath);
@@ -76,6 +76,7 @@ export function createLiveDeliveryAdapter({ manifestPath = join(LIVE_ROOT, "comp
       completeClient,
       statefulEngine, statefulClient, statefulComponentClient, addedStateClient,
       clientPresent: Boolean(data?.has_connected_client),
+      phoneTailscaleOffline: !data?.has_connected_client && Boolean(checkPhoneTailscaleOffline?.()),
       supportsReceipts: REQUIRED_CAPABILITIES.every((value) => capabilities.includes(value)),
       matchesBinary,
       connected: Boolean(data?.has_connected_client && matchesBinary && revisionValid && REQUIRED_CAPABILITIES.every((value) => capabilities.includes(value))
