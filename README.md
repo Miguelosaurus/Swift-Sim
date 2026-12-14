@@ -1,51 +1,97 @@
-<p align="center"><img src="Companion/SwiftSimCompanion/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="180" alt="Swift Sim app icon"></p>
-
 # Swift Sim
 
-Build iPhone apps with a coding agent on your Mac. Install and test them on your iPhone, even when you are away from the Mac. Compatible Debug edits hot reload; other changes use a signed Xcode build.
+**Build, hot reload, and test real iPhone apps from a Mac-hosted coding agent.**
 
-Swift Sim is a public beta. Check [Companion availability](docs/TESTFLIGHT.md#availability) before starting.
+Swift Sim connects your existing coding agent — **Codex**, **Cursor**, **Claude Code**, or **OpenCode** — to your iPhone. Code stays on your Mac, Xcode compiles and signs locally, and every completed change is routed to your phone automatically:
 
-## Get started
+- **Live hot reload** for compatible Swift and SwiftUI edits in Debug builds (over your private Tailnet — no reinstall, state preserved where supported).
+- **Signed iPhone builds** when a change touches stored properties, signatures, resources, packages, or capabilities — installed automatically via Xcode when reachable, queued as an in-app prompt, or delivered over a temporary HTTPS link. App identity and saved user data stay intact.
+- **On-demand Debug inspection & optional UI testing** — pull screenshots, element trees, or saved developer-menu reports directly from the running Debug app, or approve a time-limited full-UI test session.
+- **Optional live Simulator previews** — stream and control a Mac-hosted iOS Simulator from your iPhone when you ask for a preview.
 
-1. Install the Mac tools:
+> **Public beta notice:** Swift Sim is under active development and ships via Homebrew (`brew trust` is required for this tap). See [TestFlight](docs/TESTFLIGHT.md) for current Companion beta status and [Security](docs/SECURITY.md) for the trust model.
 
-   ```sh
-   brew trust --formula miguelosaurus/tap/swift-sim
-   brew install miguelosaurus/tap/swift-sim
-   swift-sim setup
-   swift-sim doctor
-   ```
+---
 
-2. Install the [iPhone companion](https://testflight.apple.com/join/HMUUFYNK) when a beta build is available. For remote builds and hot reload, connect the Mac and iPhone to the same private Tailscale network.
-3. Open your project in a supported coding agent on the Mac and ask: “Set up Swift Sim for this project so I can test changes on my iPhone.”
-4. Follow the agent's signing, pairing and Debug installation steps. Then ask for a change and test it on the phone.
+## Quick start
 
-Keep the Mac awake and online with the agent running. First-time Apple signing and device trust may require access to the Mac or a trusted device connection. For a first install or when native installation is unavailable, open **Open in Swift Sim to Install** on the iPhone and confirm the iOS installer.
+### 1. Install on your Mac
 
-[Setup](docs/SETUP.md) covers requirements and pairing. [Troubleshooting](docs/TROUBLESHOOTING.md) helps with failed steps.
+Requires an Apple silicon Mac with Xcode, Node.js 24, and Homebrew.
 
-## Make changes
+```sh
+brew trust --formula miguelosaurus/tap/swift-sim
+brew install miguelosaurus/tap/swift-sim
+swift-sim setup
+```
 
-Once phone delivery is set up in the chat, the agent delivers each completed change. Compatible edits can wait on the Mac while the app is offline or in the background. Return to the Debug app to apply them. A glow shows progress from compilation; the new screen appears behind a ripple. SwiftUI bodies, supported helpers and `static let` constant edits can hot reload. Some changes need a signed build instead. See [hot reload](docs/ASYNC_HOT_RELOAD.md) for limits and status.
+`swift-sim setup` starts the local helper (`127.0.0.1:47217`), installs the pinned live engine, and configures every detected coding agent automatically. Check readiness anytime with `swift-sim doctor`.
 
-The companion groups builds by app and keeps build history. **New build** compiles the Mac's current working tree, including uncommitted changes. **Create new install link** republishes a saved build. Neither pulls Git changes or switches branches. See [app library and storage](docs/APP_LIBRARY.md).
+### 2. Install and pair the iPhone Companion
 
-## More tools
+Install **Swift Sim Companion** from [TestFlight](https://testflight.apple.com/join/HMUUFYNK) (see [TestFlight status](docs/TESTFLIGHT.md), or build from `Companion/SwiftSimCompanion.xcodeproj` in Xcode), connect Mac and iPhone to your private Tailnet, then pair:
 
-- [Developer menu](docs/DEVELOPER_MENU.md): inspect the screen, share a problem, and test appearance, text size and right-to-left layout in a Debug app.
-- [Activity and notifications](docs/NOTIFICATIONS.md): see builds and changes; background alerts have separate availability requirements.
-- **Test with Agent**: opt-in phone testing with explicit session approval.
-- **Simulator preview**: view a Mac-hosted Simulator over the private Tailscale network.
+```sh
+swift-sim pair --qr
+```
 
-## Privacy and requirements
+In the Companion app, open **Mac connection → Scan code**. A green status dot confirms pairing.
 
-You need an Apple silicon Mac with Xcode, Homebrew and Codex, Cursor, Claude Code or OpenCode; Apple development signing for your iPhone; and a supported iPhone with the Companion beta. Private remote features require Tailscale on both devices. See [Setup](docs/SETUP.md).
+### 3. Build and iterate from your agent
 
-Xcode handles Apple signing. Source, builds and compiler inputs stay on the Mac; your coding agent has its own data policy. Private commands and live patches use the Tailnet. Temporary install delivery exposes a token-protected build. See [Security](docs/SECURITY.md) and [Privacy](docs/PRIVACY.md).
+Tell your coding agent once:
 
-## Documentation and contributing
+> *"Test this app on my iPhone with Swift Sim."*
 
-Start with the [documentation guide](docs/README.md), [agent workflows](docs/AGENT_WORKFLOWS.md), [architecture](docs/ARCHITECTURE.md), or [changelog](CHANGELOG.md). For repository work, see [Contributing](CONTRIBUTING.md), [Development](docs/DEVELOPMENT.md), [Releasing](docs/RELEASING.md), and [third-party sources](THIRD_PARTY.md). Follow the [Code of Conduct](CODE_OF_CONDUCT.md) and report vulnerabilities privately via [Security](SECURITY.md).
+From then on, the agent automatically delivers each completed change in that thread:
 
-Swift Sim is open source under the [Apache License 2.0](LICENSE).
+- Compatible Swift edits update live on your running Debug app (or queue cleanly while your phone is locked, offline, or in another app, then apply when you return).
+- Structural changes compile a fresh signed build and deliver it automatically via Xcode, a foreground install prompt, or an install link — without wiping your app's data.
+
+To enable hot reload in an app for the first time, add the `SwiftSimLive` SwiftPM package (Debug-only) and attach `.swiftSimLive()` to your root view. See [Setup](docs/SETUP.md) for the step-by-step walkthrough.
+
+---
+
+## How it works
+
+```text
+Coding Agent (Codex / Cursor / Claude Code / OpenCode)
+   │  runs `swift-sim deliver-change` after each completed edit
+   ▼
+Mac Helper (`127.0.0.1:47217`, local SQLite state)
+   ├── Compatible Swift edit ──► Private Tailnet (Debug-only) ──► Running iPhone App (live update)
+   ├── Structural change ──────► Native Xcode / Foreground Prompt / Temporary HTTPS Install Link
+   └── Explicit preview ───────► Private Tailnet ───────────────► Swift Sim Companion (Simulator stream)
+```
+
+- **Local-first & private:** Your coding agent stays the only agent. Source code, compilation, and signing keys stay on your Mac; only signed `.ipa` artifacts and compiled Debug patches travel to your iPhone.
+- **Strict lane boundaries:** Hot reload runs only in development-signed Debug builds over your private Tailnet — never in Release, TestFlight, or App Store builds. Signed `.ipa` install links work without Tailscale through an isolated single-build HTTPS gateway.
+- **Honest status:** Swift Sim distinguishes **Queued**, **Install opened**, and verified **Installed** — it never fakes completion from a tap or notification.
+
+---
+
+## Updating
+
+Swift Sim has no background auto-updater.
+
+```sh
+swift-sim update
+```
+
+Reload or start a new agent session when packaged skill instructions or the runtime protocol change.
+
+---
+
+## Documentation
+
+Browse the full [Documentation Guide](docs/README.md), or jump directly to:
+
+- **Getting started:** [Setup](docs/SETUP.md) · [Agent Workflows](docs/AGENT_WORKFLOWS.md) · [TestFlight](docs/TESTFLIGHT.md)
+- **Delivery & hot reload:** [Async Hot Reload](docs/ASYNC_HOT_RELOAD.md) · [Foreground Installs](docs/FOREGROUND_INSTALLS.md) · [Managed Delivery](docs/MANAGED_DELIVERY.md) · [Xcode Build History](docs/XCODE_BUILD_IMPORT.md)
+- **Phone tools & testing:** [App Library](docs/APP_LIBRARY.md) · [Developer Menu & App Context](docs/DEVELOPER_MENU.md) · [App Testing](docs/APP_CONTROL.md) · [Notifications](docs/NOTIFICATIONS.md)
+- **System & help:** [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Privacy](docs/PRIVACY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Getting Help](docs/GETTING_HELP.md)
+- **Contributing:** [Contributing](CONTRIBUTING.md) · [Development](docs/DEVELOPMENT.md) · [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).

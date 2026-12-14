@@ -143,7 +143,7 @@ test("presentation updates refresh accepted history without replaying pushes", a
     const record = { ...applied(f.live()), targetAppName: "Zenics" };
     f.setLive([record]); await f.service.runOnce();
     assert.equal(f.sent[0].payload.aps.alert.title, "Zenics updated");
-    assert.match(f.sent[0].payload.aps.alert.body, /applied successfully/);
+    assert.match(f.sent[0].payload.aps.alert.body, /Updated live/);
     const before = f.store.snapshot().events[0];
     const entry = activitySnapshotEvents({ liveDeliveries: [record], now: f.now() }).entries[0];
     f.advance();
@@ -301,7 +301,7 @@ test("prepared waiting alerts delay and collapse per app, without treating ordin
     const first = { ...f.live("waiting-first", "waiting-for-device"), targetAppName: "Zenics" };
     f.setLive([first]); await f.service.runOnce(); assert.equal(f.sent.length, 0);
     assert.equal(f.service.feed().events[0].kind, "queued");
-    assert.match(f.service.feed().events[0].message, /Open Zenics.*No install needed/);
+    assert.match(f.service.feed().events[0].message, /Open Zenics.*no install needed/i);
     f.advance(4000); const second = { ...f.live("waiting-second", "waiting-for-foreground"), targetAppName: "Zenics" };
     f.setLive([first, second]); await f.service.runOnce(); assert.equal(f.sent.length, 0);
     f.advance(5000); await f.service.runOnce(); assert.equal(f.sent.length, 1);
@@ -443,9 +443,13 @@ test("failed live updates explain the reason in plain language", () => {
   const record = (reasonCode) => ({ requestId: randomUUID(), state: "failed", reasonCode, createdAt: 1, updatedAt: 2,
     expiresAt: Date.now() + 60_000, scope: { appIdentity: "app", binaryIdentity: "binary" } });
   const message = (reasonCode) => activitySnapshotEvents({ liveDeliveries: [record(reasonCode)], now: Date.now() }).entries[0].message;
-  assert.match(message("QUEUED_EDIT_NOT_COMPATIBLE"), /can't be applied while the app runs.*build and install/);
+  assert.match(message("QUEUED_EDIT_NOT_COMPATIBLE"), /fresh build.*build and install/);
   assert.match(message("LIVE_CLIENT_UPDATE_REQUIRED"), /newer Debug build/);
-  assert.match(message("PATCH_SIGNING_FAILED"), /couldn't prepare this edit/);
+  assert.match(message("LIVE_ENGINE_UPDATE_REQUIRED"), /live engine needs an update.*swift-sim update/);
+  assert.doesNotMatch(message("LIVE_ENGINE_UPDATE_REQUIRED"), /Debug build/);
+  assert.match(message("LIVE_COMPILER_CONTEXT_UPDATE_REQUIRED"), /refreshed build metadata.*restore it/);
+  assert.doesNotMatch(message("LIVE_COMPILER_CONTEXT_UPDATE_REQUIRED"), /Debug build/);
+  assert.match(message("PATCH_SIGNING_FAILED"), /couldn't prepare this update/);
   assert.match(message("SOMETHING_NEW"), /Ask your agent/);
   assert.doesNotMatch(message("QUEUED_EDIT_NOT_COMPATIBLE"), /for details/);
 });

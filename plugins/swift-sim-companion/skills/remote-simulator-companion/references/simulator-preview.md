@@ -1,23 +1,30 @@
 # Simulator preview
 
-Use only for an explicitly requested live Simulator preview:
+Read only when the user explicitly asks for a live Mac-hosted iOS Simulator preview.
 
-1. Run `swift-sim setup-status` and require an `ok` private route.
-2. Build and launch one exact Simulator.
-3. Start/reuse that UDID:
+## Steps
 
-```sh
-swift-sim start-session \
-  --project "<absolute-project-or-workspace-path>" \
-  --scheme "<scheme>" \
-  --simulator "<simulator-udid>" \
-  --remote-base-url "<tailscale-serve-url>" \
-  --transport auto
-```
+1. Verify the private Tailscale route:
+   ```sh
+   swift-sim setup-status
+   ```
+   Require `ok: true` and note `suggestedRemoteBaseUrl`.
+2. Build and launch one exact Simulator on the Mac.
+3. Start or reuse a session bound to that Simulator's UDID:
+   ```sh
+   swift-sim start-session \
+     --project "<absolute-project-or-workspace-path>" \
+     --scheme "<scheme>" \
+     --simulator "<simulator-udid>" \
+     --remote-base-url "<tailscale-serve-url>" \
+     --transport auto
+   ```
+4. Verify the app locally before handing off (in Codex, check `codex.localPreviewUrl` in the in-app browser; in other hosts, use local preview tools).
+5. Return the opaque universal link labeled **Open Simulator in Companion App** (with `swift-sim://session/...` as browser fallback).
 
-In Codex verify `codex.localPreviewUrl` in the in-app browser; other hosts
-use local preview tools. Return **Open Simulator in Companion App**. Keep
-access private to Tailscale Serve and never use an unscoped `serve-sim --kill`.
-`native-companion` is preferred; `serve-sim` is fallback quality. The
-companion controls the Mac Simulator and does not execute project code.
+## Guardrails
 
+- Keep Simulator access private to Tailscale Serve — never use Tailscale Funnel or an unscoped `serve-sim --kill`.
+- `native-companion` is preferred; `serve-sim` is compatibility fallback.
+- The iPhone Companion only streams and controls the Mac Simulator — it never executes project code.
+- Keep local paths, ports, Simulator UDIDs, process IDs, and unredacted tokens out of replies.

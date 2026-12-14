@@ -1,94 +1,115 @@
 # Setup
 
-Set up Swift Sim on the Mac that holds your iOS project, then install and test your app on your iPhone.
+Get Swift Sim running on your Mac, pair your iPhone, and prepare an iOS project for live updates.
 
 ## Requirements
 
-- Apple silicon Mac, Xcode, Homebrew and a local coding agent: Codex, Cursor, Claude Code or OpenCode.
-- Apple Developer account configured in Xcode and an iPhone included in the development or ad-hoc provisioning profile.
-- Tailscale on both devices, signed in to the same Tailnet, for pairing, remote builds, hot reload and Simulator preview. Install links can work without it.
+- **Mac:** Apple silicon, macOS with Xcode and Xcode Command Line Tools, Homebrew, and Node.js 24.
+- **iPhone:** Running iOS with Developer Mode enabled and registered to your Apple development team.
+- **Network:**
+  - **Signed device builds (install links):** no Tailscale required.
+  - **Hot reload, paired library, Debug inspection, and Simulator previews:** Mac and iPhone signed into the same private Tailscale network (Tailnet).
 
-Keep the Mac awake and online. A remote session must run its agent on that Mac; Swift Sim does not sync an unrelated cloud checkout or move conversations between hosts.
-
-## Install the Mac package
+## 1. Install the Mac CLI and helper
 
 ```sh
 brew trust --formula miguelosaurus/tap/swift-sim
 brew install miguelosaurus/tap/swift-sim
 swift-sim setup
+```
+
+`swift-sim setup` performs four actions:
+1. Starts or refreshes the localhost Mac helper (`127.0.0.1:47217`) and initializes local SQLite state (`~/.swift-sim/state.sqlite`).
+2. Installs and verifies the pinned live compilation engine (`0.5.15`).
+3. Installs the shared agent skill and plugin manifests for every detected host (**Codex**, **Cursor**, **Claude Code**, **OpenCode**).
+4. Configures private Tailscale Serve routing when Tailscale is available.
+
+Verify your setup anytime:
+
+```sh
 swift-sim doctor
 ```
 
-Homebrew 7 loads formulae from third-party taps only after you trust them; the first line trusts only this formula. Setup starts the helper using Homebrew services, installs or refreshes detected agent integrations, and checks Xcode and signing. You do not need to clone this repository or copy a skill. The build workflow is ready when Xcode, the helper and at least one agent integration are ready.
+`doctor` reports three independent lanes: **Device installs**, **Remote hot reload**, and **Simulator preview**. You only need to fix items marked for attention in the lanes you plan to use.
 
-## Install the iPhone companion
+### Optional: Managed Cloudflare delivery enrollment
 
-Check [current availability](TESTFLIGHT.md#availability), then [install the Companion from TestFlight](https://testflight.apple.com/join/HMUUFYNK) when a beta build is available. Open it once. It manages your app library and builds, connects to your Mac, and offers optional Simulator preview.
-
-## Prepare signing and the first app
-
-In Xcode, add your Apple Developer account under **Settings > Accounts**. Give the app target a bundle identifier for your team and a provisioning profile that includes your iPhone. Xcode handles signing; Swift Sim does not receive your Apple password.
-
-Open the project in your local agent and ask:
-
-```text
-Set up Swift Sim for this project so I can test changes on my iPhone.
-Enable the supported Debug hot-reload workflow and deliver completed changes.
-```
-
-Review the project integration: it links SwiftSimLive for Debug and adds one `.swiftSimLive()` root modifier. Keep the app's identity and data. The first live-enabled build needs a signed Debug installation and cold launch. The agent checks the connection and delivers a small reversible edit to confirm the update actually appears. Setup or a connected engine alone does not confirm hot reload.
-
-When Apple's trusted developer connection is reachable, Swift Sim can install and launch through Xcode. Otherwise follow the returned **Open in Swift Sim to Install** link and confirm the iOS installer. A matching installed Debug app can also request an install prompt when you return to it. Opening a link or requesting a prompt does not confirm installation. Apple may require initial device trust or a cable; Tailscale alone does not provide its developer connection.
-
-After setup, the agent delivers each completed change in that chat. See [hot reload](ASYNC_HOT_RELOAD.md) for supported edits and status.
-
-## Pair the iPhone with the Mac
-
-Connect both devices to the same Tailnet; they do not need the same Wi-Fi network. In the empty Companion library, tap **Connect your Mac**, then **Set up with agent**, and share the prepared request with the local agent.
-
-For QR pairing, run:
+If you received an operator enrollment file for stable managed install links (see [Managed Delivery](MANAGED_DELIVERY.md)), import it once during setup:
 
 ```sh
-swift-sim setup-status
-swift-sim pair --qr
+chmod 600 /path/to/enrollment.json
+swift-sim setup --delivery-enrollment-file /path/to/enrollment.json
 ```
 
-Proceed to pairing only if `setup-status` reports `ok: true`. In Companion, open **Mac connection > Scan code**. The invitation is single-use and expires after five minutes by default; `--ttl-minutes` accepts 1–15. If the camera is unavailable, run `swift-sim pair` and open its universal link or paste the custom-scheme link into **Open or Paste Pairing Link**. The Companion verifies the helper before saving the Mac.
+## 2. Install and pair the iPhone Companion
 
-## Build from your iPhone
+1. Install **Swift Sim Companion** via [TestFlight](TESTFLIGHT.md) (or run `Companion/SwiftSimCompanion.xcodeproj` from Xcode onto your iPhone).
+2. Confirm your Mac and iPhone are connected to the same private Tailnet.
+3. On your Mac, verify the private route and generate a pairing QR code:
+   ```sh
+   swift-sim setup-status
+   swift-sim pair --qr
+   ```
+4. On your iPhone, open **Swift Sim → Mac connection → Scan code** and scan the terminal QR code (or run `swift-sim pair` and open/paste the pairing link).
 
-After pairing and one successful device build, open the app in Companion and tap **New build** beside Build history. Older Companions call it **Build Current Code**. The Mac builds the working tree at its saved path, including uncommitted changes. It does not pull, commit or switch branches. A changed bundle identifier or signing team stops the build. **Create new install link** republishes an existing saved IPA instead of compiling.
+Pairing is confirmed when the status indicator turns **green**.
 
-## Optional Live Simulator Preview
+| Indicator | Meaning |
+| --- | --- |
+| Gray | No Mac paired |
+| Yellow | Checking Mac connection |
+| Green | Paired Mac reachable |
+| Red | Paired Mac unreachable or credential rejected |
 
-To control a Mac Simulator from the iPhone, connect both devices to the same Tailnet and run:
+QR invitations are single-use and expire after 5 minutes by default (`--ttl-minutes 1..15`). Treat pairing links and QR codes like passwords.
 
-```sh
-tailscale serve 47217
-swift-sim setup-status
-```
+## 3. Enable live hot reload in your iOS project
 
-When the status reports `ok: true`, ask the agent to open a live Simulator preview in Swift Sim. Do not use Tailscale Funnel.
+Signed device builds work with any Xcode iOS project without code changes. To enable live hot reload, foreground install prompts, and the Debug developer menu:
 
-## Swift Package Manager Version Pin
+1. **Add the SwiftPM package** to your app target, pinned to the exact release tag:
+   - Repository URL: `https://github.com/Miguelosaurus/Swift-Sim`
+   - Product: `SwiftSimLive`
+2. **Attach `.swiftSimLive()` once** on your root SwiftUI view (wrap in `#if DEBUG` if preferred; `SwiftSimLive` itself is a no-op outside Debug):
+   ```swift
+   import SwiftUI
+   #if DEBUG
+   import SwiftSimLive
+   #endif
 
-Swift Sim 0.6.26 pins its matching engine 0.5.15. Apps can use the stable exact package version:
+   @main
+   struct MyApp: App {
+       var body: some Scene {
+           WindowGroup {
+               ContentView()
+               #if DEBUG
+                   .swiftSimLive()
+               #endif
+           }
+       }
+   }
+   ```
+3. **Install one initial Debug build** through your coding agent (or `swift-sim build-device --project ... --scheme ... --configuration Debug --allow-provisioning-updates`), keeping your existing bundle ID, team, and entitlements so app data stays intact.
+4. **Launch the app once on your iPhone** while Tailscale is connected. If macOS shows a matching prompt for your development signing key, choose **Always Allow**.
 
-```swift
-.package(
-    url: "https://github.com/Miguelosaurus/Swift-Sim.git",
-    exact: "0.6.26"
-)
-```
+For first-time setup from your coding agent, simply ask: *"Set up Swift Sim for this project and verify hot reload on my iPhone."*
 
-Do not substitute an unrelated upstream InjectionNext tag; it may lack Swift Sim's protocol.
+## Updating Swift Sim
 
-## Update Swift Sim
+Swift Sim does not auto-update in the background. To upgrade an installed Homebrew release:
 
 ```sh
 swift-sim update
 ```
 
-This upgrades Homebrew and refreshes detected agent integrations. If packaged instructions or the version contract changed, reload the integration or start a new agent session. Existing installs move to SQLite automatically, with JSON backups kept for 30 days.
+This upgrades the formula, refreshes the helper and pinned live engine, and updates your coding agent integrations. If packaged instructions or the protocol version changed, reload your editor/plugin (Cursor reload window, Claude Code `/reload-plugins`) or start a new agent session.
 
-For failures see [Troubleshooting](TROUBLESHOOTING.md). For optional alerts see [Notifications](NOTIFICATIONS.md); the activity inbox and background push have different requirements.
+## Uninstalling
+
+```sh
+swift-sim device-delivery-stop || true
+brew services stop swift-sim || true
+brew uninstall swift-sim
+```
+
+Local state lives under `~/.swift-sim/` and can be removed once you no longer need saved builds or pairing history.

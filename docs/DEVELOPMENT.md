@@ -1,22 +1,22 @@
 # Development
 
-This guide is for contributors. End users should install the tagged Homebrew release; do not present source checkout as a second user setup path.
+Contributor guide for building, testing, and qualifying Swift Sim from a local checkout. End users should install the tagged Homebrew release (see [Setup](SETUP.md)).
 
-## Local Checkout
+## Local build & checks
 
-Run:
+Requires Apple silicon, Xcode, Node.js 24.x, and Homebrew.
 
 ```sh
 npm ci
 npm run build
 npm run check
-npm link
 ```
 
-`npm link` exposes the same compiled `dist/` CLI shipped by Homebrew. Contributor testing must use Node.js 24.x and that command so setup behavior cannot drift from releases.
+Use `node dist/mac-helper/bin/swift-sim-entry.js` to test the compiled CLI directly, or `npm link` if you intentionally want to switch your global `swift-sim` binary to your local `dist/` build.
 
-## Build The iOS Companion For Simulator
+## Building the iPhone Companion
 
+### Simulator (unsigned)
 ```sh
 xcodebuild \
   -project Companion/SwiftSimCompanion.xcodeproj \
@@ -27,49 +27,37 @@ xcodebuild \
   build
 ```
 
-## Build The iOS Companion For A Device
-
-Native delivery uses the installer at `mac-helper/resources/native-install.py` for eligible signed builds.
-
+### Physical device
 ```sh
 DEVELOPMENT_TEAM=YOUR_TEAM_ID \
 PRODUCT_BUNDLE_IDENTIFIER=com.yourname.SwiftSimCompanion \
 ./scripts/ios/run-on-device.sh
 ```
 
-The script detects one connected iPhone by default. Set `DEVICE_UDID` when multiple devices are available.
+Set `DEVICE_UDID` if multiple physical iPhones are attached. Native delivery uses `mac-helper/resources/native-install.py` for eligible signed builds.
 
-## Validate The Agent Integrations
+## Validating agent integrations & live engine
 
-The shared plugin source is `plugins/swift-sim-companion`. It contains Codex, Cursor, and Claude Code manifests around one skill folder; OpenCode consumes that same skill through its global skills directory. After changing the skill:
+All four supported hosts share `plugins/swift-sim-companion/skills/remote-simulator-companion/`. After editing the skill or manifests:
+1. Validate skill frontmatter and all Codex/Cursor/Claude Code/OpenCode plugin and marketplace manifests.
+2. Keep every explicit plugin version synchronized with `package.json` and `mac-helper/compatibility.json`.
+3. Run `swift-sim setup` to refresh detected local hosts, and start a new agent session to load updated instructions.
 
-1. Validate the skill frontmatter.
-2. Validate all three plugin manifests, all marketplace manifests, and OpenCode discovery.
-3. Update every explicit plugin version together.
-4. Run `swift-sim setup` to refresh detected local hosts.
-5. Start a new agent session so the new skill text is loaded.
-
-Validate the optional live runtime and change router:
+Validate the Swift SDK and live router:
 
 ```sh
-swift test
+SWIFT_SIM_DISABLE_CLIENT_AUTOCONNECT=1 swift test
 node --test test/liveReload.test.js
 swift-sim classify-change --before /tmp/before.swift --after /tmp/after.swift
 ```
 
-The Swift package pins a stable exact tag of the Swift Sim InjectionNext fork.
-The compatibility contract binds that tag to the same immutable source revision
-and signed engine archive. Do not substitute an unrelated upstream tag. Keep
-the fork thin, qualify intentional updates and run
-`npm run check:engine-publication` before a release default becomes public.
-Client projects can use a published stable exact Swift Sim version; unpublished
-qualification work uses explicit local sources without rewriting public tags.
+The Swift package pins an exact immutable tag of the Swift Sim InjectionNext fork bound in `mac-helper/compatibility.json`. Run `npm run check:engine-publication` before exposing any updated engine default.
 
-For physical-device proof, use a regular development-signed Debug app on an iPhone connected through the private Tailnet. Require two consecutive `deliver-change` results with `outcome: hot-reloaded`, `applied: true`, `dynamic_replacements > 0`, `refresh_acknowledged: true`, and increasing nonzero revisions. Record patch duration, verify no rebuild or reinstall occurred between edits, and do not substitute screenshots for the runtime report.
+## Physical-device hot-reload proof & benchmarks
 
-The implementation contract for the repeatable classifier, physical-device, and real-workflow benchmark is in [Remote Hot Reload Benchmark Plan](internal/plans/HOT_RELOAD_BENCHMARK_PLAN.md). Keep its three scoreboards separate: a curated routing corpus cannot establish the percentage of chronological real-app edits accelerated.
+Physical hot-reload proof requires two consecutive `deliver-change --live-only` edits on a real development-signed Debug app over private Tailscale — confirming the first edit's correlated `outcome: hot-reloaded`, `delivery.requestId`, and nonzero `delivery.revision` (via `swift-sim live-delivery-status --request <id>` when submission returns `queued`) before submitting the reversal — with strictly increasing `delivery.revision` values and zero rebuilds or reinstalls between edits. (Internally, the helper/queue projects `hot-reloaded` only after verifying the native receipt: `applied: true`, nonzero replacements unless interposition is used, and `refresh_acknowledged: true`.)
 
-Run the deterministic benchmark gates locally:
+Run the deterministic static benchmark suites locally:
 
 ```sh
 npm run benchmark:validate
@@ -78,11 +66,7 @@ npm run benchmark:validate:liquid-glass
 npm run benchmark:static:liquid-glass
 ```
 
-The focused Liquid Glass matrix, availability boundary, and physical proof
-status are documented in [Liquid Glass Hot Reload Coverage](evidence/LIQUID_GLASS_HOT_RELOAD.md).
-
-The physical runner requires an explicitly named, unlocked trusted iPhone and
-an automatic-signing override when the fixture project has no committed team:
+Run the physical-device benchmark runner against an explicitly named, unlocked trusted iPhone:
 
 ```sh
 npm run benchmark:device -- \
@@ -93,103 +77,24 @@ npm run benchmark:device -- \
   --smoke
 ```
 
-It launches the signed Debug fixture through `xcrun devicectl`, captures the
-machine-readable marker stream, and writes resumable `attempts.jsonl`,
-`summary.json`, and `report.md`. A locked or disconnected phone is a failed
-hardware gate; Simulator builds and static results never count as physical
-device proof.
+See [Hot Reload Benchmark Plan](internal/plans/HOT_RELOAD_BENCHMARK_PLAN.md) and [Liquid Glass Hot Reload Coverage](evidence/LIQUID_GLASS_HOT_RELOAD.md) for benchmark scoreboards and qualification matrices. Static and Simulator runs never count as physical-device proof.
 
-## Manual Session Test
+## Manual end-to-end checks
 
-1. Build and launch an app on a booted simulator.
-2. Run `swift-sim setup-status` and copy `suggestedRemoteBaseUrl`.
-3. Run `swift-sim start-session` with that simulator's UDID.
-4. Open `codex.localPreviewUrl` locally.
-5. Open the companion link on an iPhone over cellular.
-6. Test tap, drag, keyboard, Home, rotation, logs, app backgrounding, and reconnect.
-7. Leave the stream active beyond one minute, then mutate the simulator UI and confirm the phone updates.
+### Signed device build (no Tailscale required)
+1. Run `swift-sim build-device --project <path> --scheme <scheme> --allow-provisioning-updates --delivery quick-tunnel` (add repeatable `--build-setting KEY=VALUE` if needed).
+2. Confirm `state: ready`, `delivery.mode: quick-tunnel`, a `https://*.trycloudflare.com` link, and expected 2-hour expiry (or `--ttl-minutes` override).
+3. Install on an iPhone with Tailscale disconnected, save recognizable app data, bump the build number without changing bundle ID/team/entitlements, and install the update — confirm UI updated and saved data remained.
+4. Confirm public requests to `/api/pairing/status` or `/api/sessions/...` return `404`.
 
-## Manual Device Build Test
+### Live Simulator preview
+1. Launch an app on a booted Mac Simulator.
+2. Run `swift-sim setup-status` (`ok: true`) and `swift-sim start-session` bound to that Simulator's UDID.
+3. Verify local preview, open the Companion link over cellular, test touch/keyboard/rotation/reconnect, and confirm the stream stays live past one minute.
 
-1. Configure automatic development signing for a disposable iOS app.
-2. Run `swift-sim build-device --project <path> --scheme <scheme> --allow-provisioning-updates --delivery quick-tunnel` to exercise public delivery even if this Mac has a private Serve route.
-3. Confirm `state` is `ready`, `delivery.mode` is `quick-tunnel`, and the link uses `https://*.trycloudflare.com`.
-4. Open the link on an iPhone with Tailscale disconnected and install the app.
-5. Save recognizable app data, increment the build number without changing bundle ID/team/entitlements, then install the update.
-6. Confirm the UI changed and the saved data remained.
-7. Confirm a public request to `/api/pairing/status` or `/api/sessions/...` returns `404`.
-8. Confirm the returned delivery expiry is two hours after creation, or matches an explicit `--ttl-minutes` override.
+## Docs, hygiene & dependency pins
 
-For a checkout with placeholder project settings, pass repeated `--build-setting KEY=VALUE` options to the device build. The helper applies them while reading signing metadata and archiving; validate the returned bundle identifier, team, and build number before installing.
-
-## Repository Hygiene
-
-Do not commit:
-
-- personal Apple Team IDs
-- signing certificate names
-- physical device UDIDs
-- private Tailscale hostnames or Tailnet names
-- real pairing or session tokens
-- absolute user home paths
-- `.build` products
-- `~/.swift-sim` state or logs
-
-Use placeholders in documentation and examples.
-
-## Documentation And Community Files
-
-Run the documentation check directly with:
-
-```sh
-npm run check:docs
-```
-
-It verifies relative links across the root guides and `docs/`. `npm run check` includes the same validation in CI.
-
-When behavior changes:
-
-- update the user guide, shared agent skill, and helper output together;
-- add a short entry under `Unreleased` in [CHANGELOG.md](../CHANGELOG.md);
-- keep screenshots and examples free of real links, tokens, identifiers, and hostnames;
-- update issue or pull-request guidance when contributor expectations change.
-
-## Release Hygiene
-
-Tagged releases use an explicit repository bundle instead of GitHub's regenerated source archive:
-
-1. Update the package, companion, and plugin versions together; move the changelog entries out of `Unreleased`.
-2. Run `npm run check`, `swift test`, the native companion `xcodebuild test`
-   gate (including pairing-invitation coverage), the unsigned Simulator build,
-   and both plugin validators.
-3. Commit and push `main`, create the immutable `v<version>` tag, run `npm run build`, then build `swift-sim-<version>.tar.gz` with `scripts/release/create-archive.sh`. The release archive is assembled from the npm package whitelist so it contains emitted `dist/` runtime JavaScript rather than an unbuilt source checkout.
-4. Publish that bundle and its SHA-256 file on the GitHub release.
-5. Run `scripts/release/render-homebrew-formula.sh <version>` only after the assets are public. Commit the resulting formula to `Miguelosaurus/homebrew-tap` and verify a clean Homebrew install.
-6. Run `swift-sim setup` so the installed Codex, Cursor, Claude Code, and OpenCode integrations match the tagged package.
-
-Never replace an asset on an existing release. A changed artifact requires a new version and tag.
-
-## Scope Rules
-
-- Keep the selected host as the only coding agent; Swift Sim must not spawn another one.
-- Keep project execution on the Mac Simulator.
-- Keep the helper bound to localhost by default.
-- Expose only the read-only device-build gateway through the managed temporary public tunnel.
-- Keep `serve-sim` behind the adapter and transport boundaries.
-- Stop only the tracked simulator stream.
-- Preserve the custom URL scheme as the reliable private-host fallback.
-- Treat WebRTC as a measured future upgrade, not an automatic rewrite.
-
-## Pull Requests
-
-Keep changes focused. Include the commands used to verify helper tests, simulator builds, and any affected remote-session behavior. Redact links and local machine details from screenshots and logs.
-
-## Dependency pins
-
-Node 24, TypeScript 5 and the existing Prettier version are deliberate toolchain
-pins. Major upgrades need their own compatibility check. ESLint and its
-TypeScript parser use scoped `minimatch` overrides to select the patched 11.0.5
-release on Node 24; the shipped runtime dependencies do not use those overrides.
-Check `npm audit` and lint/type checks before removing them. The optional
-`serve-sim` adapter and package dependency must select the same version; qualify
-actual Simulator frames before updating that pin.
+- Run `npm run check:docs` after editing Markdown to verify all relative links.
+- When behavior changes, update the public guide, shared agent skill, helper output, and `CHANGELOG.md` (`Unreleased`) together.
+- Never commit personal Team IDs, signing certificates, device UDIDs, private Tailnet hostnames, real tokens, absolute home paths, `.build/`, or `~/.swift-sim/`.
+- **Toolchain pins:** Node 24, TypeScript 5, Prettier, ESLint's `minimatch` 11.0.5 override, and `serve-sim` are pinned deliberately; qualify compatibility (including real Simulator frames for `serve-sim`) before upgrading.

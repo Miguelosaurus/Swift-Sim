@@ -1,61 +1,45 @@
 # Pairing and session links
 
-Use this reference only when the user asks to pair the iPhone with the Mac
-helper, relink, scan a QR invitation, or open a Simulator session link.
+Read when pairing an iPhone with the Mac helper, relinking, scanning a QR invitation, or formatting a Simulator session link.
+
+## Pairing links vs. Simulator session links
+
+- **Pairing links** teach the Companion app which Mac helper to trust (durable credential).
+- **Simulator session links** open one opaque Simulator stream. A valid session link does **not** mean the Companion is paired.
 
 ## Pair the Mac helper
 
-Pairing links teach the native iOS companion which Mac helper to trust.
-Simulator session links open one opaque session. They are different credentials
-and a valid session link does not prove the app is paired.
+1. Verify the private route first:
+   ```sh
+   swift-sim setup-status
+   ```
+   Require `ok: true` with the intended Tailscale hostname and private Serve URL.
+2. Generate a pairing handoff:
+   ```sh
+   swift-sim pair        # machine-readable links
+   swift-sim pair --qr   # interactive 5-minute single-use QR code (--ttl-minutes 1..15)
+   ```
+3. Return `links.universalLink` labeled **Pair Swift Sim Companion**, with `links.customScheme` as fallback if universal links open Safari.
+   - For QR pairing, instruct the user to open **Mac connection → Scan code** in Companion (fallback: **Open or Paste Pairing Link** if camera access is unavailable).
 
-First require `swift-sim setup-status` to report `ok: true` with the intended
-Tailscale hostname and private Serve URL. Then generate a verified link:
+### Completion criterion
 
-```sh
-swift-sim pair
-```
+Opening a link does not confirm pairing. Wait until Companion verifies `/api/pairing/status` and shows a **green** status dot:
 
-Return `links.universalLink` labeled **Pair Swift Sim Companion**. Keep
-`links.customScheme` as the fallback when universal links open Safari. The app
-should show:
+| Status color | Meaning |
+| --- | --- |
+| Gray | No Mac paired |
+| Yellow | Checking helper reachability |
+| Green | Paired helper reachable |
+| Red | Paired helper unreachable (or expired/rejected token) |
 
-- gray: no Mac is paired;
-- yellow: helper reachability is being checked;
-- green: the paired helper is reachable;
-- red: the paired helper is unreachable.
+### QR invitation rules
 
-Do not claim pairing succeeded merely because a link opened. The app verifies
-`/api/pairing/status` and the helper reports unreachable, expired/rejected
-token, or helper failure precisely.
+- Single-use and expires in 5 minutes by default (`--ttl-minutes 1..15` applies only with `--qr`).
+- Companion exchanges the invitation over the shared private Tailnet for the durable pairing credential after verifying the helper.
+- Retrying a claim with the same client nonce is idempotent; an expired or already-used invitation needs a fresh `swift-sim pair --qr`.
+- Treat QR codes and pairing links as bearer secrets — never paste them into issues, logs, docs, or screenshots.
 
-## QR invitations
+## Simulator session links
 
-For an interactive first-time handoff:
-
-```sh
-swift-sim pair --qr
-```
-
-The invitation lasts five minutes by default. `--ttl-minutes` accepts a value
-from 1 through 15 and only applies with `--qr`. Scan the displayed code from
-**Mac connection → Scan code**. Camera access may be approved in iOS
-Settings, and **Open or Paste Pairing Link** remains the fallback when scanning
-is unavailable.
-
-The invitation is one-time. The app exchanges it for the existing durable
-pairing credential and verifies the helper before saving the Mac. QR only
-bootstraps pairing; both devices still need the same private Tailnet. Never
-paste pairing tokens into issues, logs, docs, or screenshots.
-
-If an invitation is expired or already used, generate a fresh one. A repeated
-claim with the same client nonce is safe and idempotent; a different nonce does
-not make a consumed invitation valid again.
-
-## Session links
-
-For a requested Simulator session, return only the opaque
-`links.universalLink` labeled **Open Simulator in Companion App**. A
-`swift-sim://session/...` fallback can be included when the host opens HTTPS
-inside a browser. Do not expose local paths, ports, Simulator UDIDs, process
-IDs, or unredacted tokens.
+For a requested Simulator session, return only the opaque `links.universalLink` labeled **Open Simulator in Companion App** (plus `swift-sim://session/...` as fallback when HTTPS opens in a browser). Keep local paths, ports, Simulator UDIDs, process IDs, and unredacted tokens out of chat.

@@ -109,7 +109,7 @@ test("structural edits go directly to one signed build and preserve workspace se
   assert.equal(result.outcome, "install-link-ready"); assert.equal(calls.length, 1); assert.equal(calls[0].workspace, "/private/project/App.xcworkspace"); assert.deepEqual(calls[0]["build-setting"], ["FOO=bar", "BAZ=qux"]); assert.match(result.delivery.universalLink, /token=opaque-token/);
   assert.match(result.rebuildReason, /Model\.swift.*Stored state/);
   assert.match(result.rebuildReason, /title/);
-  assert.equal(result.message, "This change needs a new signed build.");
+  assert.equal(result.message, "This change needs a new build.");
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 2048);
 });
 
@@ -223,7 +223,7 @@ test("unsafe diagnostic filenames are replaced and maximum edit sets stay compac
 
 test("signed fallback retains its required message and exposes safe reasons only in verbose diagnostics", async () => {
   const compact = await deliverChange({ files: STRUCTURAL, buildDevice: async () => build() });
-  assert.equal(compact.message, "This change needs a new signed build.");
+  assert.equal(compact.message, "This change needs a new build.");
   assert.equal(compact.diagnostics, undefined);
   const verbose = await deliverChange({ files: STRUCTURAL, verbose: true, buildDevice: async () => build() });
   assert.equal(verbose.message, compact.message);

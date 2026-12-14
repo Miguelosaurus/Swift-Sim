@@ -380,7 +380,7 @@ test("typed guidance distinguishes normal preparation and foreground waiting wit
     assert.equal(offline.delivery.prepared, true);
     assert.equal(offline.delivery.normalWaiting, true);
     assert.equal(offline.delivery.guidanceCode, "OPEN_TARGET_APP");
-    assert.match(offline.message, /allow a few seconds/);
+    assert.match(offline.message, /Open your Debug app.*apply automatically/);
     assert.doesNotMatch(offline.message, /10 seconds|ten seconds|rebuild|restart|retry/i);
 
     f.state.connected = true;
@@ -559,7 +559,7 @@ test("an applied edit remains pending until its correlated refresh is proven", a
     assert.equal(pending.delivery.normalWaiting, false);
     assert.equal(pending.delivery.guidanceCode, "WAIT_FOR_REFRESH");
     assert.equal(pending.delivery.revision, undefined);
-    assert.match(pending.message, /refresh acknowledgement is still pending/);
+    assert.match(pending.message, /waiting for the app to confirm refresh/);
     await f.runtime().runOnce();
     assert.equal(f.service.status("request-refresh-0001").outcome, "hot-reloaded");
     assert.equal(f.calls.apply.length, 1);

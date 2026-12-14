@@ -1,72 +1,50 @@
-# Managed Cloudflare install delivery
+# Managed Delivery
 
-An enrolled Mac uses one named Cloudflare Tunnel and one stable hostname for
-all new install links. Swift Sim provisions the tunnel on the first delivery and
-keeps the connector up while links are active. Each build's authorization and
-expiry remain independent. If the route is temporarily unavailable, Swift Sim
-saves the signed build and retries link delivery without invoking Xcode again.
+By default, signed-build install links use account-free **Cloudflare Quick Tunnels** (`*.trycloudflare.com`), which work out of the box without Tailscale or an account.
 
-The named tunnel points to the Mac's install-only gateway at
-`127.0.0.1:47219`. The IPA stays on the Mac. The gateway still checks the
-build capability for each install request. Serve pairing, simulator control,
-and the live engine over their existing private routes.
+**Managed delivery** is an optional upgrade for operators who want one stable HTTPS hostname across builds via an enrolled **Cloudflare Named Tunnel**.
 
-## Operator setup
+## When to use it
 
-1. Reserve a Cloudflare account and a domain for install delivery. Use a domain
-   where the generated `install-<opaque-id>.<domain>` hostnames have HTTPS
-   coverage. Scope the service's Cloudflare token to tunnel management and DNS
-   access for that account and zone.
-2. Run one broker process for a private persistent state directory using Node
-   24. Set these values in the deployment environment.
+- You want signed-build install links to share a stable domain instead of rotating Quick Tunnel URLs.
+- You have access to a Swift Sim managed-delivery broker and an enrollment invitation.
 
-   | Setting | Value |
-   | --- | --- |
-   | `SWIFT_SIM_BROKER_STATE` | Private persistent directory for the enrollment database |
-   | `SWIFT_SIM_BROKER_ORIGIN` | The broker's public HTTPS origin |
-   | `SWIFT_SIM_BROKER_ADMIN_TOKEN` | An independent random 32-byte credential encoded as unpadded base64url |
-   | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare tunnel account ID |
-   | `CLOUDFLARE_ZONE_ID` | Cloudflare DNS zone ID |
-   | `CLOUDFLARE_API_TOKEN` | Server-side API credential for the account and zone |
-   | `SWIFT_SIM_INSTALL_DOMAIN` | Suffix for stable install hostnames |
-   | `SWIFT_SIM_BROKER_CAPACITY` | Maximum reserved or provisioned tunnels, default 900 |
-   | `SWIFT_SIM_BROKER_PORT` | Loopback port, default 47319 |
+Every build still receives its own short-lived random bearer token and independent expiry (default 2 hours), and the managed tunnel points exclusively at the isolated single-build gateway (`127.0.0.1:47219`; Quick Tunnels can use dynamically allocated loopback ports).
 
-   Start `node dist/mac-helper/managed-delivery/server.js` behind HTTPS and
-   forward `POST /v1/tunnel`. Limit access to `/admin/*` to operators. Avoid
-   logging enrollment bodies, credentials, and install URL query strings.
-3. Send an admin-authenticated `POST /admin/enrollments` to generate one
-   enrollment file. Deliver the JSON response to the specific Mac over an
-   authenticated channel with file permissions `0600`. The invitation
-   expires in 24 hours and binds to the first Mac that presents it.
-4. Import the file once during Swift Sim setup.
+## Enroll a Mac
 
+1. Save the enrollment invitation file with owner-only permissions (`chmod 600`). Invitations are single-use and expire after 24 hours.
+2. Run setup once with the invitation file:
    ```sh
    swift-sim setup --delivery-enrollment-file /path/to/enrollment.json
    ```
+3. Verify your delivery configuration with `swift-sim doctor` or `swift-sim device-delivery-status`.
 
-The Mac needs no Cloudflare account or DNS credentials. The enrollment broker
-stores a hash of its installation credential, the opaque installation identity,
-and its tunnel allocation. The Mac stores only its own enrollment and
-connector credential in a private local file.
-If the first invitation expires before enrollment completes, run setup again
-with a fresh invitation from the same broker. Swift Sim keeps the Mac's
-installation credential so an interrupted enrollment can be resumed.
+## Per-build overrides
 
-`GET /admin/status` reports allocation use and capacity. An allocation
-reserves capacity before the broker makes Cloudflare requests. The broker
-checks stale allocations periodically and retires tunnels with more than 30
-days of inactivity once Cloudflare reports that they are disconnected.
-Subsequent delivery can recreate the allocation at the same hostname.
-An explicit `swift-sim device-delivery-stop` pauses background recovery on
-that Mac until the next build or link renewal requests managed delivery.
+Even on an enrolled Mac, you can pick the transport per build:
 
-## Rollout check
+```sh
+# Use the enrolled managed tunnel (default when enrolled)
+swift-sim build-device --project ... --scheme ... --allow-provisioning-updates
 
-Enroll one test Mac. Produce two build links and confirm both resolve through
-the same hostname with independent expiry and credentials. Check that pairing
-and app-library routes are unavailable on that hostname. Disconnect and
-reconnect the connector during an active link, then open the same link and
-complete an iPhone install. An unenrolled Mac uses the existing Quick Tunnel
-flow. Enrolled Macs can request it explicitly with `--delivery quick-tunnel`;
-`--remote-base-url` remains available for a user-configured HTTPS origin.
+# Force an account-free Quick Tunnel for this build
+swift-sim build-device --project ... --scheme ... --allow-provisioning-updates --delivery quick-tunnel
+
+# Use your own existing HTTPS origin (e.g., private Tailscale Serve)
+swift-sim build-device --project ... --scheme ... --allow-provisioning-updates --remote-base-url https://...
+```
+
+## Temporary tunnel outages
+
+If the managed tunnel is briefly unreachable when a signed build finishes:
+
+- The signed `.ipa` is already saved on your Mac — **you do not need to rebuild**.
+- `deliver-change` returns `install-link-pending` with the saved `buildId`.
+- Swift Sim retries the install connection automatically and publishes the link once the tunnel recovers.
+
+## Security boundaries
+
+- Enrollment credentials stay local to your Mac (`0600`) and are never printed in CLI output, chat replies, or logs.
+- The managed tunnel serves only token-scoped routes for authorized, unexpired builds — install page, `.ipa`, OTA manifest, app icon, scoped status, sanitized logs, links, and single-build install-request/verification endpoints — never pairing, Simulator streams, source code, or private helper APIs.
+- Operator broker setup lives under `mac-helper/managed-delivery/` for self-hosted deployments.

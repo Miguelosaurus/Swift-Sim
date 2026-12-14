@@ -110,10 +110,10 @@ final class SwiftSimDeveloperMenuSheetController: UIViewController, UITextFieldD
         actions.addArrangedSubview(inspect)
         let refresh = button("Refresh screen", symbol: "arrow.clockwise") { [weak self] in self?.model.refreshScreen() }
         refresh.accessibilityIdentifier = "swiftSimRefreshScreen"
-        refresh.accessibilityHint = "Recreates the screen; may reset temporary screen state."
+        refresh.accessibilityHint = "Recreates the screen and resets temporary UI state."
         refreshButton = refresh
         actions.addArrangedSubview(refresh)
-        actions.addArrangedSubview(label("Recreates the screen; may reset temporary screen state.", style: .caption1, secondary: true))
+        actions.addArrangedSubview(label("Recreates the screen and resets temporary UI state.", style: .caption1, secondary: true))
         appearance.showsMenuAsPrimaryAction = true
         appearance.contentHorizontalAlignment = .leading
         appearance.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
@@ -160,12 +160,12 @@ final class SwiftSimDeveloperMenuSheetController: UIViewController, UITextFieldD
             if self.model.note != text { self.model.note = text }
         }, for: .editingChanged)
         stack.addArrangedSubview(note)
-        stack.addArrangedSubview(label("Includes this Debug build and Swift Sim update diagnostics. Review the screenshot before sharing; it may contain app data.", style: .footnote, secondary: true))
+        stack.addArrangedSubview(label("Includes this Debug build and update diagnostics. Check the screenshot before sharing — it may show app data.", style: .footnote, secondary: true))
         let share = button("Share…", symbol: "square.and.arrow.up") { [weak self] in self?.model.shareReport() }
         shareButton = share; stack.addArrangedSubview(share)
         configure(status, style: .footnote, secondary: true)
         stack.addArrangedSubview(status)
-        stack.addArrangedSubview(label("Your agent can retrieve the report when needed. Nothing is added to a chat automatically.", style: .footnote, secondary: true))
+        stack.addArrangedSubview(label("Your agent can pull saved reports on demand. Nothing is posted to chat automatically.", style: .footnote, secondary: true))
     }
 
     private func scheduleRender() {

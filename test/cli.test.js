@@ -16,11 +16,13 @@ test("swift-sim exposes the packaged version and install-first help", () => {
 
   const help = spawnSync(process.execPath, [cli.pathname, "help"], { encoding: "utf8" });
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /iPhone app installs are the universal workflow/);
-  assert.match(help.stdout, /Live Simulator preview is optional/);
-  assert.match(help.stdout, /Remote hot reload is optional, debug-only/);
+  assert.match(help.stdout, /Setup & Connection:/);
+  assert.match(help.stdout, /Delivering Changes & Builds:/);
+  assert.match(help.stdout, /Signed installs work without Tailscale/);
+  assert.match(help.stdout, /Hot reload is Debug-only over Tailscale/);
+  assert.match(help.stdout, /Simulator previews and App Testing are opt-in/);
   assert.doesNotMatch(help.stdout, /route-change/);
-  assert.match(help.stdout, /detected coding agents/);
+  assert.match(help.stdout, /coding agents/);
 });
 
 test("bundled marketplaces point at one shared Swift Sim plugin", () => {

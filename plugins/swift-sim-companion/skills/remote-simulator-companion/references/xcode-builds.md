@@ -1,32 +1,39 @@
-# Ordinary Xcode build integration
+# Ordinary Xcode build history
 
-Use only when the user wants ordinary Xcode builds kept in Swift Sim history.
-For an already registered project/scheme, enable once:
+Read only when the user wants ordinary Xcode Build/Run output recorded in Swift Sim's app library.
+
+## Enable or remove the scheme hook
+
+For an already registered project and scheme:
 
 ```sh
-swift-sim integrate-xcode --project /absolute/App.xcodeproj --scheme App
+# Enable once
+swift-sim integrate-xcode --project "/absolute/App.xcodeproj" --scheme "<App>"
+
+# Remove the owned scheme actions
+swift-sim integrate-xcode --project "/absolute/App.xcodeproj" --scheme "<App>" --remove
 ```
 
-The Debug device hook records signed identity and small metadata, not a duplicate
-archive/IPA/DerivedData. It skips Swift Sim-owned builds, Release and simulators.
-Remove with `--remove`. It creates no background watcher. Do not enable it across
-unrelated projects or edit another active task's scheme.
+- Records signed Debug device identity and small metadata only (never copies archives, IPAs, or DerivedData).
+- Skips Swift Sim-owned builds, Release builds, and simulators.
+- Enable only for the requested project — never across unrelated projects or another task's active scheme.
 
-Imported is not installed. Confirm exact device evidence; never claim hot reload
-readiness from a metadata import. Existing Debug SDK receipts can confirm its
-launch over the private connection. Read-only history has no installer button.
+## Manual import, export, and compiler qualification
 
-Only if a local IPA is actually needed, run `swift-sim export-xcode-build
---build-id ID --output /absolute/new.ipa`. This is an explicit caller-owned export,
-not a published install link. Do not eagerly export every Xcode build.
+```sh
+# Record one signed Xcode .app explicitly
+swift-sim import-xcode-build --app "/absolute/Debug-iphoneos/App.app" \
+  --project "/absolute/App.xcodeproj" --scheme "<App>"
 
-Compiler qualification is explicit and experimental: `swift-sim
-qualify-xcode-build --build-id ID --result-bundle /absolute/build.xcresult`.
-It requires exact phone proof, unchanged pre-build sources, signed output,
-qualified flags/linkage and transactional registration. Missing context means the
-normal signed-build fallback; never bypass these checks.
+# Create a caller-owned local IPA only when explicitly needed (not a published link)
+swift-sim export-xcode-build --build-id "<id>" --output "/absolute/new.ipa"
 
-History retires only disposable metadata (32 per app/team; 512 total). Installed,
-pending, compiler-owned and artifact-backed entries are protected; capacity
-fails closed. Never delete Xcode-owned outputs or protected Swift Sim work to
-make an import fit. Existing compiler-cache cleanup remains separately scoped.
+# Experimental: qualify an explicit .xcresult for live hot reload
+swift-sim qualify-xcode-build --build-id "<id>" --result-bundle "/absolute/build.xcresult"
+```
+
+## Boundaries
+
+- **Imported ≠ Installed:** Read-only imported entries have no installer button; confirm installation via exact device evidence or existing Debug SDK launch receipts, and never claim hot-reload readiness from a metadata import alone.
+- **Qualification gates:** `qualify-xcode-build` requires exact phone launch proof, unchanged pre-build sources, signed output, qualified dynamic/private-import flags, `-interposable` linkage, and transactional registration. Missing context stays on the normal signed-build fallback.
+- **Bounded retention:** Retires only disposable metadata (32 per app/team; 512 total). Installed, pending, compiler-owned, and artifact-backed entries are protected and fail closed at capacity — never delete Xcode-owned outputs or protected Swift Sim entries to make room.

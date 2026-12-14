@@ -2,74 +2,57 @@
 
 Effective November 8, 2026
 
-Swift Sim is a companion for controlling an iOS Simulator and installing development builds produced on a Mac owned by the user. Managed install delivery uses the enrollment broker described below. SEA & SEA LLC does not operate a Swift Sim user-account, artifact-storage, analytics, or advertising service and does not collect personal data through the Swift Sim iPhone app.
+Swift Sim is a companion for installing development builds produced on a Mac you own and optionally streaming an iOS Simulator. Managed install delivery uses the enrollment broker described below. SEA & SEA LLC does not operate a Swift Sim user-account, artifact-storage, analytics, or advertising service and does not collect personal data through the Swift Sim iPhone app.
 
 ## Data the App Handles
 
-The app handles the following data only to provide its core functionality:
+Swift Sim handles the following data solely to provide its core functionality:
 
-- the private Mac helper address chosen by the user
-- opaque pairing and simulator-session tokens
-- recent session names and connection metadata
-- simulator video frames, controls, and logs exchanged directly with the user's Mac
-- opaque device-build tokens, app-grouped build history, archive state, and install-request status
-- an optional pairing-scoped iPhone selector for installed-version checks. The
-  Xcode device identifier stays on the Mac.
-- friendly device name and installed version/build when the user runs connected-device verification
+- The private Mac helper address you configure
+- Opaque durable Mac pairing credentials (stored in the iOS Keychain)
+- Recent Simulator session names, connection metadata, and opaque Simulator-session tokens (stored locally on the iPhone in app `UserDefaults`)
+- App-grouped build history, archive state, and install-request/verification status
+- Simulator video frames, controls, and logs exchanged directly with your Mac
+- Opaque device-build tokens
+- An optional pairing-scoped iPhone selector for installed-version checks (the Xcode device identifier stays on your Mac)
+- Friendly device name and installed version/build when connected-device verification runs
+- Your preferred App Testing duration and local notification settings
 
-The app stores pairing information and recent sessions locally on the iPhone. Simulator frames and logs are displayed in the app and are not uploaded to SEA & SEA LLC.
+Source code, Git history, Xcode projects, signing certificates, provisioning profiles, local SQLite state (`~/.swift-sim/state.sqlite`), build logs, and staged `.ipa` files stay on your Mac. Simulator frames and logs are displayed in the app and are never uploaded to SEA & SEA LLC.
 
-During QR pairing, the Mac prints a short-lived invitation that the iPhone
-sends directly to the user's helper over private Tailscale. The helper returns
-the durable pairing credential after verification; the temporary invitation is
-not a Swift Sim cloud account or a Cloudflare delivery link.
+During QR pairing, your Mac prints a single-use invitation (default 5-minute TTL) that your iPhone exchanges directly with your Mac helper over your private Tailnet for a durable pairing credential. The invitation is not a Swift Sim cloud account or Cloudflare link.
 
-When optional remote hot reload is enabled, project source remains on the Mac. The running development app receives a compiled code patch directly from the Mac over the user's private Tailscale network. The Debug developer menu can provide a scoped report, UI information or a screenshot when explicitly requested; Swift Sim does not automatically upload that context.
+When optional Debug hot reload is enabled, source code stays on your Mac; the running Debug app receives compiled code patches directly over your private Tailnet. On-demand Debug screenshots, element snapshots (with text-entry values omitted), and developer-menu reports are pulled only when explicitly requested and are never uploaded automatically.
 
-Optional App Testing uses a separately installed testing app and a time-limited session approved by the user. During an approved session, the selected agent can receive screen/UI observations and perform supported actions. This path is separate from ordinary builds, hot reload and notifications.
+Optional App Testing uses a separately installed testing runner and a time-limited session approved on your iPhone. During an approved session, your coding agent can inspect the screen and perform supported UI actions. This lane is separate from ordinary builds, hot reload, and notifications.
 
 ## Network and Third-Party Services
 
-Simulator sessions connect directly to the user's Mac through the user's private Tailscale network. Tailscale processes that traffic according to its own terms and privacy policy.
-
-For real-device installs, the Mac uses a Cloudflare Tunnel. An account-free Quick Tunnel is available to unenrolled Macs. An explicitly enrolled Mac can use a named tunnel and stable hostname. The enrollment broker records an opaque installation identity, credential hashes, tunnel allocation, and recent use for allocation maintenance. The signed IPA, install manifest, build metadata, and network information pass through Cloudflare while the iPhone downloads the build. Swift Sim does not upload the IPA to storage operated by SEA & SEA LLC. Cloudflare processes tunnel traffic according to its own terms and privacy policy.
-
-The user's selected coding agent and bundled Swift Sim integration orchestrate builds and simulator sessions on the user's Mac. Supported hosts are Codex, Cursor, Claude Code, and OpenCode. Project source files remain on the Mac and Swift Sim does not upload them to SEA & SEA LLC. The selected coding agent may process code or requested Debug context under that provider's own policies. Signed device-build artifacts are delivered to the user's iPhone, but are not sent to SEA & SEA LLC.
-
-The optional hot-reload lane uses Swift Sim's locally managed open-source engine on the Mac. Tailscale carries the compiled Debug patch to the user's iPhone. Swift Sim does not send that patch to SEA & SEA LLC or through its Cloudflare install tunnel.
+| Feature | Transport | Data sent |
+| --- | --- | --- |
+| **Hot reload, App Library, Debug inspection, App Testing, Simulator preview** | Your private Tailscale network (Tailnet) | Compiled Debug patches, library/activity status, requested screenshots/element snapshots, testing commands, and Simulator video frames — directly between your Mac and iPhone. Tailscale processes traffic under its own policies. |
+| **Signed `.ipa` install links (when used)** | Temporary HTTPS via Cloudflare Quick Tunnel (unenrolled) or an enrolled managed Cloudflare Named Tunnel | Token-scoped routes for that single unexpired build: install page, signed `.ipa`, OTA manifest, app icon, scoped status, sanitized logs, links, and install-request/verification endpoints. No source code, pairing tokens, or local paths are exposed. Cloudflare processes tunnel traffic under its own policies. |
+| **Managed delivery enrollment (optional)** | Managed delivery broker | Opaque installation identity, credential hashes, tunnel allocation, and recent-use timestamps for allocation maintenance. No `.ipa` files or source code are stored by SEA & SEA LLC. |
+| **Coding agent host** | Your local Mac | Codex, Cursor, Claude Code, or OpenCode orchestrate Swift Sim locally; any code or requested Debug context your chosen agent processes is governed by that provider's own policies. |
 
 ## Optional Apple Notifications
 
-The activity inbox works without Apple push credentials. When a matching push
-sender is configured, the iPhone registers its APNs device token and notification
-preferences with the paired Mac. The Mac stores that information privately and
-sends bounded notification text and opaque event identifiers to Apple's APNs
-service. Push payloads exclude source, signing keys, pairing credentials and
-install capabilities. Apple processes that notification traffic under its own
-service policies; notification permission, Focus and connectivity affect display.
+The in-app Activity inbox works without Apple push credentials. When a matching push sender is configured, your iPhone registers its APNs device token and notification preferences with your paired Mac. Your Mac stores that registration privately and sends bounded alert titles/bodies and opaque event/build/request IDs to Apple's APNs service — never source code, signing keys, pairing credentials, or bearer install links.
 
-The current public beta does not include a shared Swift Sim push relay. The
-advanced local sender uses an owner-private signing key for the matching Apple
-team. Configuration and keys remain on that owner's Mac. Users can disable
-notifications or disconnect the paired Mac; prior APNs acceptance is not proof
-of delivery or installation.
+The public beta does not include a shared Swift Sim push relay; optional local push uses an owner-private signing key kept on your Mac. Apple processes notification traffic under its own policies. You can disable notifications or unpair your Mac anytime; APNs acceptance is never proof of display or installation.
 
 ## Retention and Deletion
 
-Pairing information, recent-session metadata, and app build history remain on the iPhone until the user deletes that history or removes the app. Archiving hides an app without deleting its history. Mac build history is separate from generated IPA and compiler-cache files. Device-build links expire automatically; owned delivery artifacts and obsolete compiler caches can be removed by bounded retention, while active work, recent/installed builds and required live baselines are protected. Deleting app history and reclaiming compiler files are distinct operations. Project source is not removed by this retention. The repository's security guide explains how to stop delivery, revoke exposed tokens, and remove stored records.
-
-Because SEA & SEA LLC does not collect or retain Swift Sim user data on its servers, there is no developer-held account data to request or delete.
+- **On your iPhone:** Unpairing your Mac in **Mac connection** clears the Keychain pairing credential, paired Mac connection state, and Mac-synced app entries from your iPhone. Local-only app history and up to eight recent Simulator sessions may remain on your device until you clear that history or delete the Companion app. Archiving hides an app without deleting its history.
+- **On your Mac:** Stop the helper and remove `~/.swift-sim/` to delete saved pairings, SQLite state, logs, and staged builds. Bounded retention cleans expired delivery artifacts and obsolete compiler caches without touching project source.
+- Because SEA & SEA LLC does not collect or retain Swift Sim user data on its servers, there is no developer-held account data to request or delete.
 
 ## Tracking and Advertising
 
-Swift Sim does not track users, show advertising, or share app activity with data brokers or advertising networks.
+Swift Sim does not track users, display ads, or share activity with data brokers or ad networks.
 
-## Changes
+## Changes and Contact
 
-This policy may be updated as Swift Sim evolves. Material changes will be published in this repository with a revised effective date.
+Material updates to this policy are published in this repository with a revised effective date. Privacy questions can be sent to `serram1994@gmail.com`.
 
-## Contact
-
-Privacy questions can be sent to serram1994@gmail.com.
-
-For security and token-revocation details, see [Security](SECURITY.md).
+For security boundaries and token revocation, see [Security](SECURITY.md).

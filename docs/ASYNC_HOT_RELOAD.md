@@ -1,56 +1,64 @@
-# iPhone hot reload
+# Async Hot Reload
 
-Hot reload lets you see compatible code changes in a running Debug app without reinstalling it. Ask your coding agent for a change after completing [setup](SETUP.md). The agent chooses hot reload or a signed build.
+Hot reload updates your running Debug iPhone app in seconds without rebuilding or reinstalling — even when your phone is locked, offline, or in another app at the moment your agent finishes editing.
 
-The phone can be locked, offline, in another app, or have the Debug app closed when you request an edit. The Mac queues compatible work. Return to the matching Debug app when ready; no particular screen needs to be open. iOS must allow the app to run in the foreground. The Mac must be awake and the helper running. A queued edit is not yet a completed reload.
+## What hot reloads vs. what needs a new build
 
-The original clockwise glow starts after the phone confirms the patch. The updated screen appears when the glow meets at the top and triggers the ripple. Swift Sim 0.6.26 uses engine 0.5.15, which reconnects after unlock or network changes. Existing SwiftSimLive 0.6.18 builds can reconnect after updating Swift Sim on the Mac. Check [Companion availability](TESTFLIGHT.md#availability).
+Swift Sim classifies every change automatically before deciding how to deliver it.
 
-## What can reload
+### Updates live (no reinstall)
+- Function and method bodies, SwiftUI layout and modifiers, computed properties, and supported accessors
+- Generic/parameterized functions, actor and extension members, whole `async`/`throws` bodies, and eligible `static let` constants
+- UIKit callbacks and selector targets (verified with exact class/selector proof)
+- New private/internal helper functions, patch-local structs/enums/typealiases, new `.swift` files, and imports available in the app's captured SDK context
+- New concrete, unnested SwiftUI views using `@State`, `@Binding`, or `@Environment`
+- Adding up to 32 new `@State` properties per eligible SwiftUI view with pure literal defaults (primitives, optionals, arrays, dictionaries)
 
-Supported edits include SwiftUI bodies and modifiers, function implementations, computed helpers, supported accessors, async and throwing bodies, UIKit callbacks, and eligible `static let` constants. New private helpers, certain new types and files, and supported new SwiftUI views and `@State` fields can also reload. Support depends on the captured build and the form of the edit; a rejected edit explains why it needs a build or cannot be prepared.
+### Triggers a new signed build
+- Changes to existing stored properties or type memory layout
+- Changes to public or existing function/type signatures
+- Macros, unsupported property wrappers, or new protocol conformances on already-installed types
+- Public additions, new classes/actors/protocols, or global mutable storage
+- Renaming, removing, or changing the type/default of an added `@State` field (restoring the original baseline works live)
+- Non-Swift changes: assets, strings, `Info.plist`, SwiftPM packages, build settings, entitlements, or signing
 
-Existing stored layout, signatures, many declaration changes, resources, packages, build settings and signing changes need a signed build. A compatible edit does not trigger a build just because the phone is unavailable or its result is uncertain. `--live-only` never builds or installs. The [evidence index](evidence/README.md) describes tested cases, not every possible Swift edit.
+Every changed member in an edit must be eligible; if any part requires a build, Swift Sim delivers a clean signed build rather than partially applying the edit.
 
-Eligible concrete SwiftUI view bodies, instance functions and `static let` constants can refresh while keeping state tied to unchanged view identities, such as drafts and navigation. Other callable edits can reset the root. Changing a subtree's type or explicit ID can reset that subtree. Manual **Refresh screen** intentionally resets it. Release, TestFlight and App Store builds of your app exclude live loading.
+## Preserving screen state
 
-## Request and status
+- **Existing SwiftUI views:** Eligible view body and helper edits refresh in place while preserving SwiftUI state tied to unchanged view identities. Standard SwiftUI identity rules still apply (changing a subtree's type or explicit `.id(...)` resets that subtree).
+- **New stateful views:** Newly added concrete SwiftUI views keep their `@State`, `@Binding`, and `@Environment` values across subsequent body and helper edits (changing their stored fields or initializer requires a build).
+- **Added `@State` fields:** Use ordinary `@State` and `$` bindings; values persist across live refreshes and start fresh on a full app relaunch.
+- **Manual reset:** Tap **Refresh screen** in the Debug developer menu (or run `swift-sim app-tools --refresh-screen`) whenever you intentionally want to recreate the SwiftUI root.
 
-For a manual live-only request:
+## Working away from your app (async queue)
 
-```sh
-swift-sim deliver-change \
-  --live-only --after "<current.swift>" \
-  --project "<App.xcodeproj>" --scheme "<App>" \
-  --configuration Debug
-```
+When you prompt your coding agent from your iPhone, your target app is naturally in the background. You never need to leave it open while edits run:
 
-Use `--workspace` for a workspace. The first edit to a file that was uncommitted at build time does not need `--before`; if Swift Sim cannot verify the earlier source, it asks for a matching `--before` snapshot. Repeat `--after` for multiple files.
+1. Swift Sim validates and queues compatible edits durably on your Mac.
+2. When you unlock your iPhone and return to your Debug app (any screen), the app reconnects over your private Tailnet and applies the latest confirmed edit automatically.
+3. Hot reload is only reported as complete once the app returns a verified native receipt proving code replacement, screen refresh, and an advancing revision number.
 
-For a queued request, check its returned ID without sending the edit again:
-
-```sh
-swift-sim live-delivery-status --request "<request-id>"
-```
-
-Cancel an individual request before native application with
-`swift-sim live-delivery-cancel --request "<request-id>"`. If an earlier request
-may already have altered the running process, Swift Sim holds its successor
-while checking for the exact receipt. After that window, restart the Debug app
-before sending another update from the installed baseline.
-
-`queued`, `compiling`, `waiting-for-device`, `waiting-for-foreground`, `applying`, and `applied` are not yet a confirmed refresh. `refreshed` or `hot-reloaded` confirms the matching replacement and refresh. `failed` or `uncertain` needs attention; follow the returned guidance. A later failure of a queued edit appears as `previousFailure` on the agent's next delivery for that app and is explained in Companion. Do not repeatedly submit the same edit. See [troubleshooting](TROUBLESHOOTING.md#a-live-edit-did-not-appear).
-
-## Recovery and compatibility
-
-Pending requests expire within 24 hours; combined pending work can expire sooner. Confirmed changes are kept for the exact Debug binary and restored when it reconnects after a relaunch. If the app starts offline, it runs its installed code until the connection returns. There is no device-local patch cache.
-
-To stop restoration and revoke unclaimed queued work:
+To check or cancel a waiting edit from the Mac:
 
 ```sh
-swift-sim live-desired-revoke --project "<App.xcodeproj>" --scheme "<App>"
+swift-sim live-delivery-status --request <id>
+swift-sim live-delivery-cancel --request <id>
 ```
 
-Use `--workspace` where appropriate. Restart the app to return to the installed code: revocation does not undo code already loaded in the current process. Active work must finish or expire first.
+## Relaunch restoration (desired source)
 
-Hot reload uses a private Tailnet connection. Do not expose port 8887 through a public tunnel, DNS, router forwarding or firewall rule. If components or the connection need attention, follow the reported action and [troubleshooting](TROUBLESHOOTING.md#remote-hot-reload-is-unavailable).
+Confirmed live edits stay recorded on your Mac for that exact Debug binary. If you force-quit and relaunch the app while connected to Tailscale, Swift Sim automatically restores your latest live edits.
+
+- If you relaunch offline, the app runs its installed baseline build until it reconnects to your Mac (patches are never cached persistently on the phone).
+- To revert to the installed baseline on next launch:
+  ```sh
+  swift-sim live-desired-revoke --project "<App.xcodeproj>" --scheme "<App>"
+  ```
+  Then restart the app on your iPhone.
+
+## Safety boundaries
+
+- **Debug-only:** Hot reload never ships in Release, TestFlight, or App Store builds.
+- **Private Tailnet only:** Live patches run exclusively over your private Tailscale network; port `8887` is never exposed publicly.
+- **Scoped Debug linker:** Managed Debug builds scope `-interposable` to your app target's own objects and check for unresolved private self-imports before packaging. If a target hits a linker incompatibility, Swift Sim falls back to a normal signed Debug build without hot reload rather than shipping a broken binary.

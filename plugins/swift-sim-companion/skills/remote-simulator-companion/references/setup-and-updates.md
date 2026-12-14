@@ -1,6 +1,8 @@
-# Setup and updates
+# Setup, updates, and optional push
 
-Read this only for first-time setup, helper/integration drift, or diagnosis:
+Read for first-time Mac setup, version/protocol drift, managed delivery enrollment, or optional APNs push configuration. Never run `doctor` or `setup` before ordinary warm edits.
+
+## Install and verify Mac setup
 
 ```sh
 command -v swift-sim
@@ -8,51 +10,51 @@ swift-sim setup
 swift-sim doctor --json
 ```
 
-Setup refreshes the helper and installs bundled Codex, Cursor, Claude Code,
-and OpenCode integrations. `deviceInstalls` is the real-iPhone lane and needs
-no Tailscale; `remoteHotReload` is Debug-only and private-Tailnet; and
-`simulatorPreview` is optional. Fix only the reported `needs-attention` item.
+- `swift-sim setup` starts/refreshes the localhost helper (`127.0.0.1:47217`), verifies the pinned live engine archive, and installs bundled integrations for Codex, Cursor, Claude Code, and OpenCode.
+- `doctor --json` separates three lanes:
+  - `deviceInstalls` — signed iPhone builds (no Tailscale needed)
+  - `remoteHotReload` — Debug-only live patches over private Tailnet
+  - `simulatorPreview` — optional Mac Simulator streaming over private Tailnet
+- Fix only items marked `needs-attention`. Remember: `doctor` readiness checks local prerequisites only — it does not prove cold-launch or live hot reload on the phone (complete [live project integration](live-project-integration.md) for that).
 
-For private iPhone pairing, run `swift-sim setup-status` and require `ok: true`
-before `swift-sim pair` or the interactive `swift-sim pair --qr` flow. See the
-[pairing reference](pairing.md) for QR TTLs, camera fallback, and link-handling
-rules.
+## Managed Cloudflare delivery enrollment (optional)
 
-There is no background updater. `swift-sim update` refreshes the installed
-release and integrations; use `swift-sim setup` for a source checkout. Reload
-the integration or start a new agent session after packaged instructions or
-the version contract change. A helper restart with the same integration does
-not itself require a new agent session.
+If the operator supplied an enrollment file (`0600`), import it once during setup:
 
-Follow the typed delivery error before choosing setup or update. Timeout,
-connection refusal, HTTP failure, invalid health data, and a helper identity,
-version, or protocol mismatch have different recovery actions. A failed
-health request does not establish that a package or project integration is
-missing. After read-only diagnosis or same-version helper recovery, continue
-the existing session; do not repeat delivery blindly or retry a partial apply.
+```sh
+swift-sim setup --delivery-enrollment-file "/path/to/enrollment.json"
+```
 
-`deviceInstalls.ready` describes build prerequisites; `remoteHotReload.ready`
-describes optional local engine/network prerequisites. Neither proves that
-an app cold-launches or that a patch compiled, applied, refreshed, and advanced
-the runtime revision. Complete [first-time live integration](live-project-integration.md)
-before the warm loop. Never run doctor or setup before every warm edit. The
-helper stays bound to localhost; never publish port 8887.
+If an invitation expires (24 hours) before enrollment finishes, re-run setup with a fresh invitation from the same broker.
 
+## Pairing prerequisite
 
-Optional alerts are configured with `swift-sim notifications configure --key-file
-<private-local-p8> --key-id <APNs-key-id> --team-id <team-id> --topic
-<companion-bundle-id>`. Use an Apple Push Notification service signing key, not an
-App Store Connect API key. `notifications status` reports configuration without
-credentials; `notifications disable` stops new sends. The signed Companion needs
-the matching push entitlement/profile and explicit notification permission.
-The inbox works without APNs; APNs acceptance alone does not prove display.
+Before pairing an iPhone, run `swift-sim setup-status` and require `ok: true`, then follow [pairing](pairing.md).
 
+## Updates and version drift
 
-The packaged compatibility contract pins the matching engine archive, source
-revision, SDK package tag and helper/agent version. Setup verifies a bounded
-archive and signed app before replacing the old engine, and recovers an
-interrupted swap without discarding the old manifest. At most one old copy is
-kept for cleanup on the next explicit setup; no background updater is added.
-`components` in doctor reports local compatibility separately from phone proof.
-Keep explicit local candidates explicit; never silently replace them with an
-older public engine.
+There is no background updater.
+
+- **Installed release (Homebrew):** run `swift-sim update`.
+- **Source checkout:** run `swift-sim setup`.
+- **When to reload the agent:** Reload the integration (Cursor reload window, Claude Code `/reload-plugins`) or start a new agent session **only** when packaged instructions or the version contract changed. A same-version helper restart or read-only diagnosis does not require a new session.
+- **Typed readiness errors:** Timeout, connection refusal, HTTP failure, invalid health JSON, and version/protocol mismatch each map to different recovery actions — a failed health probe never proves project setup is missing.
+- **Local engine candidates:** Keep explicitly staged local engine candidates explicit; never silently replace them with an older public engine.
+
+## Optional Apple Push Notifications (APNs)
+
+The Companion activity inbox works without push credentials. Background iOS alerts require an **APNs signing key** (`.p8`, `chmod 600` — not an App Store Connect API key) for the Apple team that owns the installed Companion bundle ID:
+
+```sh
+swift-sim notifications configure \
+  --key-file "/private/path/AuthKey.p8" \
+  --key-id "<APNs-key-id>" \
+  --team-id "<team-id>" \
+  --topic "<companion-bundle-id>"
+
+swift-sim notifications status   # inspect configuration without printing secrets
+swift-sim notifications disable  # stop new sends
+```
+
+- Public-beta testers using the distributed Companion cannot configure APNs with an unrelated personal Apple team key; do not ask them for keys or imply that enabling iOS notification permission alone turns on background alerts.
+- APNs acceptance means Apple queued the alert, never that iOS displayed it.

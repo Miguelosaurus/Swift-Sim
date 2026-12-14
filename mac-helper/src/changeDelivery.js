@@ -156,10 +156,10 @@ async function fallback({ buildDevice, installBuild, installLinkReady, build, pr
     if (["installed", "installed-version-observed", "already-matching-version", "waiting", "opening", "prompt-requested", "unconfirmed"].includes(state)) {
       const complete = ["installed", "installed-version-observed", "already-matching-version"].includes(state);
       const outcome = complete ? "installed" : state === "waiting" ? "install-queued" : state === "prompt-requested" ? "install-prompt-requested" : "install-unconfirmed";
-      return deliveryEnvelope({ outcome, message: (complete ? "The requested app version is installed on your iPhone."
-        : state === "waiting" ? "Update queued. Unlock your iPhone and return to the app to install."
-        : state === "prompt-requested" ? "Confirm installation on your iPhone, then reopen the app."
-        : "Installation may have started. Check delivery status before trying again.") + liveNotice,
+      return deliveryEnvelope({ outcome, message: (complete ? "Installed on your iPhone."
+        : state === "waiting" ? "Update queued. Open the app on your iPhone to confirm the install prompt."
+        : state === "prompt-requested" ? "Tap Install on your iPhone, then reopen the app."
+        : "Install may have started. Check delivery status before retrying.") + liveNotice,
         reasonCode, rebuildReason, notification: built.notification, delivery: { kind: "device-install", requestId: built.id, state,
           requiresIOSConfirmation: installed.requiresIOSConfirmation === true,
           ...(installed.code ? { code: installed.code } : {}), ...(installed.nextAction ? { nextAction: installed.nextAction } : {}),
@@ -180,7 +180,7 @@ async function fallback({ buildDevice, installBuild, installLinkReady, build, pr
   if (!link) return deliveryEnvelope({ outcome: "failed", message: "The signed build finished without a usable Swift Sim install link.", reasonCode: "INSTALL_LINK_MISSING", error: { code: "INSTALL_LINK_MISSING", message: "The signed build did not return a universal install link." }, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
   try { await installLinkReady?.(built.id); } catch { /* The verified link remains available. */ }
   const warnings = Array.isArray(built?.signing?.warnings) ? built.signing.warnings.filter(Boolean).slice(0, 3) : [];
-  return deliveryEnvelope({ outcome: "install-link-ready", message: (installGuidance || "This change needs a new signed build.") + liveNotice, reasonCode, rebuildReason, notification: built.notification, delivery: link, warning: warnings.length ? { code: "SIGNING_WARNING", message: warnings.join(" ").slice(0, 600) } : undefined, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
+  return deliveryEnvelope({ outcome: "install-link-ready", message: (installGuidance || "This change needs a new build.") + liveNotice, reasonCode, rebuildReason, notification: built.notification, delivery: link, warning: warnings.length ? { code: "SIGNING_WARNING", message: warnings.join(" ").slice(0, 600) } : undefined, timing: { totalMs: elapsed(now, startedAt) }, ...diagnostics(verbose, diagnostic) });
 }
 
 function installDelivery(build) {

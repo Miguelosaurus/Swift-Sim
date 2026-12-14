@@ -1,196 +1,78 @@
-# Live project integration
+# Live project integration and hot reload
 
-Use this for one-time project setup or live proof diagnosis. Add the Swift Sim
-package, link `SwiftSimLive`, add `.swiftSimLive()` once to the root view, run
-`swift-sim setup`, and connect Mac and iPhone through the private Tailnet.
-Client and compiler/linker settings are Debug-only.
+Read for first-time `SwiftSimLive` setup, live-proof verification, edit-support boundaries, state-preserving refresh, added `@State` fields, cross-file additions, or desired-source management.
 
-Establish with `swift-sim live-start`/`live-status`, then create the first
-signed Debug build:
+## First-time integration checklist
 
-```sh
-swift-sim build-device \
-  --project "<absolute-project-path>" \
-  --scheme "<scheme>" \
-  --configuration Debug \
-  --allow-provisioning-updates
-```
+Complete every step in order. Setup readiness or an engine connection alone does **not** prove hot reload.
 
-Keep a trusted iPhone reachable through Apple's device-management connection
-for registration/install verification and approve a matching development-key
-prompt with **Always Allow**. USB or Xcode's trusted wireless connection serves
-this lane. A private Tailnet connection serves live patches; it does not prove
-that Apple device management can reach the phone, or vice versa.
+1. **Add the package (Debug-only):** Add the Swift Sim SwiftPM package pinned to the current release tag, link `SwiftSimLive` to the app target, and attach `.swiftSimLive()` once on the root SwiftUI view. Keep live client and compiler/linker settings Debug-only.
+2. **Verify Mac prerequisites:** Run `swift-sim setup` and confirm Mac and iPhone share a private Tailnet. Keep the iPhone reachable over Apple's developer connection (USB or Xcode trusted wireless) for initial install/registration, and approve only a matching macOS development-key prompt with **Always Allow**. (Tailnet carries live patches; Apple device management is a separate lane.)
+3. **Start the scoped live session:** Run `swift-sim live-start --project "<App.xcodeproj>" --scheme "<scheme>"` and check `swift-sim live-status`.
+4. **Build and install the initial Debug app:**
+   ```sh
+   swift-sim build-device \
+     --project "<absolute-project-path>" \
+     --scheme "<scheme>" \
+     --configuration Debug \
+     --allow-provisioning-updates
+   ```
+   Install over any existing app with the same bundle ID, team, and entitlements to preserve data. Cold-launch the app and confirm it stays running and connects.
+5. **Prove hot reload end to end:** Make one temporary body-only visible label edit and run `deliver-change --live-only`. If submission returns `queued`, confirm its terminal result with `swift-sim live-delivery-status --request <id>` until the first edit satisfies the criteria below without reinstalling. Only after confirming the first edit, restore the original label with a second `deliver-change --live-only` and confirm it reaches `hot-reloaded` at a higher revision.
 
-Install over the existing app, cold-launch it, and confirm that it stays
-running and connects to the intended live session. A ready build, setup
-report, or engine connection alone is not hot-reload acceptance. Use one
-temporary body-only visible label change, deliver it once, and require the
-current-request proof below without another installation. Restore the label
-through another proven delivery; the request itself can be made while the app is absent. Preserve app identity, data, and any existing
-project-specific linker workaround. Later ordinary edits use `deliver-change`
-without repeating setup or deep readiness checks.
+### Live-proof completion criteria
 
-Swift Sim checks live-enabled Debug binaries before packaging for the known
-interposable-linker self-import defect. If it reports linker incompatibility,
-do not install that build. Follow the targeted [troubleshooting](troubleshooting.md)
-branch. Never force a different linker for every project or change Release.
+A live qualification edit is proven at the CLI **only** when each `deliver-change --live-only` (or its correlated `swift-sim live-delivery-status --request <id>` check when submission returns `queued`) reaches:
+- `outcome: "hot-reloaded"`,
+- the correlated `delivery.requestId` (`delivery.kind: "live"`), and
+- a strictly increasing `delivery.revision` across the two consecutive edits.
 
-Implementation bodies, SwiftUI layout/modifier changes, computed helpers,
-generic/parameterized functions, accessors, actor/extension members, UIKit
-callbacks, and qualified replacement can be live. Complete delivery also supports
-new private/fileprivate helpers, top-level private structs/enums/typealiases and
-imports available in the captured compiler/SDK context. Other additions, existing
-stored state, signatures, macros, resources, packages, build settings,
-Info.plist, capabilities, entitlements, signing, and mixed edits rebuild.
-Implementation-local bindings do not change existing-instance storage. The live
-compiler represents whole callable bodies, including supported async/throws,
-generic, accessor and callback forms. Exact signature/isolation and all-member
-coverage are required. An unsupported implementation rejects the entire patch; it cannot
-be silently skipped while other members are reported applied.
+Internally, the helper/queue projects `hot-reloaded` only after verifying the native receipt (`applied: true`, nonzero replacements unless interposition is used, `refresh_acknowledged: true`, matching request/session/binary/digest, and advancing revision). Screenshots are not proof. Never retry a compile failure or a partial application (partial apply requires clean-session recovery).
 
-Additions require concurrency-aware capture metadata (`compilerContextProtocol: 2`).
-An older capture reports `LIVE_COMPILER_CONTEXT_UPDATE_REQUIRED`. Recover its
-exact registered frontend map and refresh the metadata; never guess actor defaults
-from current project settings or automatically rebuild merely to repair capture.
-The installed binary and stateful ABI can remain unchanged.
+### Debug linker safety
 
-Require current-request compile/load proof, `applied: true` where applicable,
-nonzero replacements unless interposition is used, `refresh_acknowledged`, and
-a revision greater than the prior revision. Screenshots are not proof. One
-bounded recovery may restart a stale session; compile failures and partial
-applications are never retried.
+During a managed Debug build, Swift Sim scopes `-interposable` to the app target's `LinkFileList` objects (excluding linked static archives) and checks the binary for unresolved private self-imports before packaging. If scoped linking fails, Swift Sim falls back to a normal signed Debug archive (`archiveFallback: true`, hot reload off for that build). Never force a classic-linker flag globally or in Release. See [troubleshooting](troubleshooting.md#debug-linker-incompatibility).
 
+## What can hot reload vs. what needs a build
 
-## State-preserving refresh
+| Supported live (requires matching Debug SDK/engine) | Requires a signed build |
+| --- | --- |
+| Function/method bodies, SwiftUI layout and modifiers, computed helpers, supported accessors | Existing stored properties / layout changes |
+| Generic/parameterized functions, actor/extension members, whole async/throwing bodies, `static let` constants | Public/existing function or type signature changes |
+| UIKit callbacks (verified via `replacement-proof-v3` exact class/selector/ABI evidence) | Macros, unsupported property wrappers, new conformances on installed types |
+| New private/internal helpers, patch-local structs/enums/typealiases, new `.swift` files, imports in the captured SDK context | Public additions, new classes/actors/protocols, global storage |
+| New concrete unnested SwiftUI views with `@State`, `@Binding`, or `@Environment` (`stateful-components-v1`) | Resources, SwiftPM packages, build settings, `Info.plist`, capabilities, entitlements, signing |
+| Up to 32 added `@State` fields per eligible view with pure literal defaults — primitives, optionals, arrays, dictionaries (`added-state-slots-v1`) | Custom/effectful `@State` defaults, backing-storage access, renaming/removing/retyping added `@State` fields (except restoring the full original baseline) |
 
-Matching Debug builds automatically add observation and body erasure through a
-private compiler overlay, without editing repository app files or per-screen
-annotations. Preservation selects eligible instrumented concrete SwiftUI view
-bodies and instance functions on those same captured view owners. New patch-local
-helpers can accompany those replacements. Other callables use the normal
-root reset; manual Refresh screen also resets deliberately.
+All changed members in a patch must be covered; any unsupported member rejects the entire patch (never partially applied).
 
-SwiftUI identity still applies: replacing a subtree's type/ID can discard that
-subtree's state. Do not promise migration of arbitrary UIKit controllers or
-unsupported generic/conditional declarations. One Debug SDK update is needed;
-the helper verifies the installed overlay/ABI and negotiates
-`state-preserving-refresh-v1`. Native receipts must acknowledge the exact
-strategy, request, digest and baseline. No state serialization, background scan,
-recording, new network round trip or automatic app-content upload is added.
+### Capture metadata updates
 
-New concrete, unnested views with `@State`, `@Binding` or `@Environment` use the
-additional `stateful-components-v1` capability. Pinning their first nominal type
-in the current verified app process preserves SwiftUI-owned values across body
-and shared-helper edits. No per-screen setup or separate state store is needed.
-Original stored fields, defaults, wrapper arguments and initializer surface cannot change
-within that pinned type; these edits stop before application and require a new
-Debug build in this bounded workflow. A real app relaunch regenerates the type
-from confirmed desired source with normal fresh in-memory state; rejected edits
-are not confirmed source. Generic/nested
-components, other wrappers and opaque helper returns remain unsupported.
+Additive edits require concurrency-aware capture metadata (`compilerContextProtocol: 2`). On `LIVE_COMPILER_CONTEXT_UPDATE_REQUIRED`, refresh capture metadata from the exact registered frontend map — never guess actor defaults from current project settings or rebuild solely to repair capture.
 
-## Adding State fields
+## State-preserving refresh & added `@State`
 
-The matching `added-state-slots-v1` Debug SDK reserves one optional SwiftUI-owned
-slot in the existing refresh hook. One signed bootstrap update is required; later
-supported new `@State` declarations on eligible installed or pinned views reload
-without another build or per-screen setup. Developer source uses ordinary State
-and projected bindings. Values remain in the app; nothing is uploaded.
+- **View preservation (`state-preserving-refresh-v1`):** Eligible concrete SwiftUI view bodies, instance methods on those view owners, `static let` constants, and accompanying patch-local helpers refresh while keeping SwiftUI state tied to unchanged view identities. Other callables reset the root; manual **Refresh screen** resets intentionally. Standard SwiftUI identity rules still apply (changing a subtree's type or explicit `.id(...)` resets that subtree).
+- **New stateful views (`stateful-components-v1`):** Pinning a new concrete view's first nominal type in the running process preserves SwiftUI-owned `@State`/`@Binding`/`@Environment` values across later body and helper edits. Changing its stored fields, defaults, wrapper arguments, or initializer stops before apply and needs a build. Generic/nested components and opaque helper returns remain unsupported.
+- **Added `@State` fields (`added-state-slots-v1`):** Reserved in the existing refresh hook (requires one signed Debug SDK bootstrap). Developer code uses ordinary `@State` and `$` bindings. A real app relaunch starts fresh in-memory state.
 
-Initial support covers primitive values, optionals, arrays and dictionaries with
-pure literal defaults, up to 32 added fields per view. Existing fields retain their
-native layout. Custom object/effectful defaults, unsupported wrappers, backing
-storage access and ambiguous shadowed names reject before application. Type or
-default changes, removal and rename remain rebuild boundaries, except explicit
-whole-original-baseline restoration. Restoration does not cancel escaped callbacks
-or erase latent added values before the SwiftUI view lifetime ends. A real relaunch
-starts normal fresh in-memory state. Ordinary SwiftUI identity/remount rules apply.
+## Cross-file edits and new Swift files
 
-The slot remains empty until the first mutation; there is no registry, background
-worker, serialization or additional network round trip. Unsupported edits never
-partially apply. Require the same exact native replacement and refresh receipts.
+Deliver multi-file and additive changes in one `--changes-manifest` operation:
 
-## Asynchronous edits
+- **New file:** absolute `path`, `status: "added"`, empty `beforeSource`, and `afterSource` (or `afterPath`).
+- **Removed patch-local file:** `status: "removed"` and empty `afterSource` (does not delete files from the project; removing an installed baseline file still needs a build).
 
-The reconnect SDK and prepared-delivery engine are a matching published contract.
-Swift Sim 0.6.26 ships engine/SDK 0.5.15. Setup uses the verified public archive;
-local candidates are only explicit contributor qualifications. An old engine,
-SDK or helper reports its typed update requirement. Complete one matching
-Debug bootstrap; temporary absence does not require another app build.
+Initial additions must also update an existing callable consumer so native proof succeeds. Later helper-only edits automatically carry their cumulative consumers. On `FULL_CALLABLE_ORIGINALS_UNAVAILABLE`, recover exact source context rather than guessing a baseline.
 
-For an explicit hot reload or acceptance test, pass `--live-only`. Compatible
-edits become durable `queued` intent. The Mac helper compiles offline when its
-engine/context/signing prerequisites are available, then applies when the
-matching Debug app next reaches foreground/root readiness, from any screen.
-The app need not stay open while changes are requested. Locked/offline/
-terminated phones wait on the Mac; iOS is not forced to execute background code.
+## Async queue, cancellation, and desired-source restoration
 
-Use `live-delivery-status --request <opaque-request-id>` for progress, not a
-second delivery attempt. `applied` without `refreshed` is incomplete. Fresh
-processes may receive a cumulative replacement request with a conservative
-expiry; report that current identity/expiry. Offline interposition-only
-preparation is not supported by this candidate. Keep uncertain effects fenced
-in their original process; only matching native receipts or proven
-no-admission rejections resolve them there. Once a different matching process
-is authenticated at revision zero and prior claims expire, cumulative recovery
-can supersede the old uncertain operation while preserving its evidence.
-
-Matching `prepared-receipt-query-v1` clients recover admitted receipts over the
-existing connection. Since 0.5.8, engine/SDK also negotiate
-`prepared-receipt-fence-v1`: an exact native no-effect proof can permanently
-retire an unadmitted attempt before the same queued request and compiled image
-uses a new token. Admitted work never replays; delayed retired attempts cannot
-load. Conflicting or unproven effects stay uncertain. Expired intent does not
-retry. Follow [agent-handled recovery](recovery.md) without resubmitting source.
-There is no new poller, normal successful-edit round trip or notification work.
-
-Confirmed desired source outlives pending-request expiry and is automatically
-restored after relaunch. The qualified original binary baseline, latest source,
-and removals remain private on the Mac. A genuinely offline relaunch runs the
-installed baseline until the helper/private connection returns. There is no
-device-local patch cache or guaranteed suppression of stale startup frames.
-Use `live-desired-revoke --project <project> --scheme <scheme>` (or
-`--workspace`) only when the user wants to stop restoration for that Debug
-binary. Revocation cannot unload a patch from the current process.
-
-## Complete mixed replacement receipts
-
-The published engine/SDK contract includes `replacement-proof-v3`. Its matching
-Debug SDK requires one signed bootstrap update. Swift replacement totals remain honest;
-Objective-C callbacks carry separate exact class/selector/ABI and loaded-image
-implementation evidence. Every changed member must be covered, with the same
-request, signed digest, claim attempt, binary/process, refresh ACK and increased
-revision. Old receipt-v2 installations require an explicit update for this path.
-Generated callback aliases are unique for each patch and restoration. Stored
-layout and signatures keep their rebuild fences. Bounded private additions use
-the same signed image, immutable source and complete replacement proof; restoring
-behavior does not unload old patch metadata or invalidate escaped values.
-
-## New views and cross-file helpers
-
-The complete compiler accepts top-level internal/private functions,
-structs/enums/typealiases and new `.swift` source units inside the captured
-project. Stateless SwiftUI subviews can be extracted to a new file and call a
-shared helper from another file. Existing layout/signatures, public additions,
-classes/actors/protocols, global storage, unsupported macros/property wrappers and added
-conformances on installed types retain their fences.
-
-Deliver the completed logical change in one `--changes-manifest` operation.
-Represent a new source with its absolute `path`, `status: "added"`, empty
-`beforeSource`, and its `afterSource` (or `afterPath`). A removed patch-local
-file uses `status: "removed"` and empty `afterSource`. This does not delete
-product files. Removing an installed source still requires a build.
-
-Initial additions must update an existing callable consumer. New declarations
-alone do not satisfy native proof. Later helper-only edits automatically carry
-their bounded cumulative consumers into compilation, without adding another
-accepted request or altering its snapshots. Shared names are checked against
-verified originals; `FULL_CALLABLE_ORIGINALS_UNAVAILABLE` needs exact source
-context recovery, not a guessed baseline or automatic rebuild.
-
-Eligible existing parents can preserve state. Stateless introduced view types get a new
-patch-module identity each generation; their subtree state may reset. Stateful
-components use the pinned identity described above. This
-adds no phone SDK, setup step, idle worker or notification overhead. Keep all
-normal receipt, foreground, uncertainty and restoration requirements.
+- Compatible edits queue durably on the Mac while the phone is locked, offline, in another app, or the Debug app is closed, then apply when the matching Debug binary next reaches foreground/root readiness (any screen).
+- Check progress with `swift-sim live-delivery-status --request <id>`. Cancel a waiting request before native apply with `swift-sim live-delivery-cancel --request <id>`.
+- `applied` without `refreshed` is incomplete. Keep uncertain effects fenced in their original process until resolved by an exact native receipt, a `prepared-receipt-fence-v1` native no-effect proof (which retires unadmitted attempts cleanly), or supersession after a fresh matching process authenticates at revision `0` and prior claims expire.
+- **Desired-source restoration:** Confirmed edits stay on the Mac for that exact Debug binary (outliving pending-request expiry) and restore automatically when the app relaunches and reconnects. An offline relaunch runs the installed baseline until the Mac reconnects (there is no device-local patch cache or zero-stale-frame guarantee).
+- **Revoke restoration:** Run only when the user wants to return to the installed baseline on next launch:
+  ```sh
+  swift-sim live-desired-revoke --project "<App.xcodeproj>" --scheme "<scheme>"
+  ```
+  (Use `--workspace` when applicable. Revocation does not unload code already running in the current process; restart the app to revert.)

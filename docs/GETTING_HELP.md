@@ -1,21 +1,32 @@
-# Get help from your agent
+# Getting Help
 
-Your agent can usually read build and delivery logs on your Mac. You do not
-need to copy every error into your chat.
+Need help with Swift Sim? Start with the fastest path for your situation.
 
-If the agent needs details from the iPhone, open **Details** on the error and
-tap **Copy details**. Paste the report into your existing chat. It includes the
-screen, problem, and available app, build, or request IDs. The button changes
-to **Copied** when it is ready to paste.
+## 1. Ask your coding agent first
 
-Build logs and the Simulator console also have **Copy details**. This is an
-optional troubleshooting action; copying is never needed to retry or recover.
+Most setup, pairing, build, and hot-reload issues can be diagnosed directly by your agent on your Mac:
 
-Copying stays on your clipboard. Swift Sim does not upload the report or send
-it to an agent automatically. Reports remove links, recognized credentials and
-private key material, and shorten home-directory paths. Review logs before
-sharing them: app logs can contain information Swift Sim cannot identify.
+- Paste what happened — or tap **Details → Copy details** on an error in **Swift Sim Companion** and paste the redacted report into chat.
+- Your agent can run read-only diagnostics (`swift-sim doctor`, `swift-sim delivery-status`, `swift-sim live-status`) without disturbing your project.
 
-A missing confirmation does not mean an action failed. Ask your agent to check
-the current build, install, or testing request before repeating it. If stopping
-a test cannot be confirmed, use **Stop Server** in the testing app's notification.
+## 2. Check common fixes
+
+Browse [Troubleshooting](TROUBLESHOOTING.md) for symptom-based recovery steps covering pairing, hot reload, signing, linker compatibility, disk space, App Testing, and Simulator previews.
+
+## 3. Open a GitHub issue
+
+If you found a bug or reproducible failure, open an issue at [github.com/Miguelosaurus/Swift-Sim/issues](https://github.com/Miguelosaurus/Swift-Sim/issues) and include:
+
+- Swift Sim version (`swift-sim --version`), macOS version, Xcode version, and iOS version
+- Your coding agent host (Codex, Cursor, Claude Code, or OpenCode)
+- Exact steps to reproduce and the observed error code or message
+
+### Never paste secrets into public issues
+
+Before posting logs or screenshots, make sure you remove:
+
+- Pairing links, QR codes, session links, and install links
+- Bearer tokens, APNs `.p8` keys, and managed-delivery enrollment files
+- Real Apple Team IDs, signing identities, physical device UDIDs, private Tailscale hostnames, and absolute home-directory paths
+
+For suspected security vulnerabilities, report privately via [SECURITY.md](../SECURITY.md) rather than a public issue.

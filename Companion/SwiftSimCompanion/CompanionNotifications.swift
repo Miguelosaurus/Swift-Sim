@@ -42,23 +42,23 @@ final class CompanionNotifications: ObservableObject {
     }
     static func deliveryMessage(authorization: UNAuthorizationStatus, alerts: UNNotificationSetting, style: UNAlertStyle, scheduled: UNNotificationSetting) -> String? {
         if authorization == .provisional {
-            return "Notifications are delivered quietly. Choose immediate alerts in iPhone Settings to see banners."
+            return "Alerts are delivered quietly. Turn on immediate banners in iPhone Settings so updates stand out."
         }
         guard [.authorized, .ephemeral].contains(authorization) else { return nil }
         if alerts == .disabled {
-            return "Notification alerts are off in iPhone Settings. Updates still appear in Swift Sim."
+            return "Alerts are off in iPhone Settings. You can still see updates inside Swift Sim."
         }
         if style == .none {
-            return "Notification banners are off in iPhone Settings. Updates may still appear in Notification Center."
+            return "Banners are off in iPhone Settings. Updates may still appear in Notification Center."
         }
         if scheduled == .enabled {
-            return "Scheduled Summary may delay alerts. Choose immediate delivery in iPhone Settings for timely updates."
+            return "Scheduled Summary can delay alerts. Switch to Immediate Delivery in iPhone Settings for faster updates."
         }
-        return "iPhone Settings allow alerts. Focus, connectivity and iOS scheduling can still delay them."
+        return "Alerts are enabled. Focus modes, connectivity, or iOS scheduling may still delay them."
     }
     func requestPermission() async {
         do { _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) }
-        catch { registrationMessage = "Notification permission could not be requested. Try again in Settings." }
+        catch { registrationMessage = "Couldn't request notification permission. Enable it in iPhone Settings." }
         await refreshAuthorization()
     }
     func registered(_ data: Data) {
@@ -66,7 +66,7 @@ final class CompanionNotifications: ObservableObject {
         registrationMessage = nil
     }
     func failedRegistration() {
-        registrationMessage = "This build could not register for push. Install a push-enabled Swift Sim build and try again."
+        registrationMessage = "Couldn't register this iPhone for push alerts. Check your connection and push configuration, then try again."
     }
     func received(_ target: ActivityPushTarget, foreground: Bool) {
         let observation = CompanionPushObservation(eventId: target.eventId, macID: target.macID, observedAt: now().ISO8601Format())

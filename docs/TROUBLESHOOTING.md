@@ -1,133 +1,126 @@
 # Troubleshooting
 
-For setup problems, run `swift-sim doctor` and address the item marked `needs-attention`. Optional private features are reported separately from iPhone builds. For a pending edit, check its existing status before retrying.
+Find your symptom below to diagnose and recover without unnecessary rebuilds or restarts.
 
-## `swift-sim` Is Not Found
+---
 
-Run `brew trust --formula miguelosaurus/tap/swift-sim`, `brew install miguelosaurus/tap/swift-sim` and `swift-sim setup`. If the command is still missing, open a new terminal.
+## Setup & Connection
 
-## Update Refuses An Untrusted Tap
-
-Homebrew 7 refuses formulae from taps you have not trusted. Run `brew trust --formula miguelosaurus/tap/swift-sim` once, then `swift-sim update` again. Your installed version keeps working meanwhile.
-`swift-sim update` prints this command when it happens.
-
-## The Coding Agent Does Not Know Swift Sim
-
-Run `swift-sim setup`, then reload the integration or start a new agent session. In Cursor you can reload the window; in Claude Code you can run `/reload-plugins`. For details, `swift-sim doctor --json` reports readiness under `deviceInstalls.agents`.
-
-## The Mac Helper Is Unavailable
-
-Follow the reported recovery action. A timeout or refused connection does not by itself mean setup is missing. To inspect the service and response:
+### CLI, helper, or coding-agent skill isn't working
+Install or refresh from Homebrew and run setup:
 
 ```sh
-brew services list | grep swift-sim
-curl http://127.0.0.1:47217/health
+brew trust --formula miguelosaurus/tap/swift-sim
+brew install miguelosaurus/tap/swift-sim
+swift-sim setup
+swift-sim doctor
 ```
 
-The response should identify `swift-sim-helper`, say `ok: true`, and match the CLI version and runtime protocol. If the helper is stopped, `swift-sim setup` can start it. For a different listener or invalid response, identify the cause before restarting or terminating anything. Use `swift-sim update` for installed version drift. Reload the agent only when its instructions or version contract changed. Logs may contain private information:
+If packaged skill instructions or the protocol version changed, reload your editor/plugin (Cursor reload window, Claude Code `/reload-plugins`) or start a new agent session.
+
+### Mac helper isn't responding
+Check whether the localhost helper (`http://127.0.0.1:47217/health`) is running:
 
 ```sh
-tail -n 100 ~/.swift-sim/helper.log
-tail -n 100 "$(brew --prefix)/var/log/swift-sim.log"
+swift-sim doctor
+brew services list
 ```
 
-## A Device Build Fails During Signing
+If a delivery failed before admission because the helper or live engine was stopped, run `swift-sim recover-delivery --request <request-id>` (or `swift-sim recover-delivery --project "<App.xcodeproj>" --scheme "<scheme>"` / `--workspace`; bare `recover-delivery` returns `RECOVERY_SCOPE_REQUIRED`), or run `swift-sim setup` to refresh the service. A timeout or refused connection does not mean your project setup is missing.
 
-Check the Xcode account, target team and bundle identifier, registered iPhone, App ID capabilities and provisioning profile. Share the exact Xcode error with your agent. Do not change the bundle identifier or signing team as a workaround. To retry directly:
+### Pairing fails or Mac status dot is red
+1. Run `swift-sim setup-status` on your Mac and confirm `ok: true` with your private Tailscale Serve URL.
+2. Confirm both Mac and iPhone are connected to the same private Tailnet.
+3. Generate a fresh invitation (`swift-sim pair --qr` or `swift-sim pair`). QR invitations are single-use and expire after 5 minutes.
+4. Scan from **Mac connection → Scan code**, or use **Open or Paste Pairing Link** if camera access is unavailable.
+
+---
+
+## Hot Reload & Live Delivery
+
+### Live edit didn't appear on iPhone
+Check the request before retrying or rebuilding:
 
 ```sh
-swift-sim build-device --project "<absolute project path>" --scheme "<scheme>" --allow-provisioning-updates
+swift-sim live-delivery-status --request <request-id>
 ```
 
-Use `--workspace` for an `.xcworkspace`.
+- **Phone locked, backgrounded, offline, or app closed:** Normal — the edit is queued and applies automatically the next time you open your Debug app (any screen).
+- **Tailscale off on iPhone (`LIVE_PHONE_TAILSCALE_OFFLINE`):** Turn on Tailscale on your iPhone and return to the Debug app.
+- **Need to cancel a waiting edit:** Run `swift-sim live-delivery-cancel --request <request-id>` before it applies.
 
-## A Signed Debug Build Stops During Live Compiler Registration
+### Hot reload reports not ready
+Run `swift-sim live-status --project "<App.xcodeproj>/project.pbxproj"` and check:
+1. `SwiftSimLive` is linked to the Debug target and `.swiftSimLive()` is attached once on your root view.
+2. You installed an initial Debug build through Swift Sim and launched it once over your private Tailnet.
+3. Both Mac and iPhone share the same private Tailnet and your app uses the same signing team.
 
-Keep the failed build and Xcode result bundle. With matching transactional-registration components, try `swift-sim resume-device-build --build-id "<build-id>"`. It checks the preserved build and inputs before finishing registration and packaging. If they cannot be verified, it stops and explains why. A timeout does not confirm completion.
+### Engine, SDK, or helper update required
+This is a version/protocol mismatch, not temporary phone absence. Run `swift-sim update` (or `swift-sim setup` from a source checkout), then install one fresh Debug build if an SDK update is required.
 
-## Remote Hot Reload Is Unavailable
-
-Run:
+### Delivery is stuck or uncertain
+Run recovery once without resubmitting your source edit:
 
 ```sh
-swift-sim live-status --project "/absolute/App.xcodeproj/project.pbxproj"
+swift-sim recover-delivery --request <request-id>
 ```
 
-Check the reported prerequisite. Common causes include disconnected Tailscale, a missing engine or SwiftSimLive integration, an older Debug build, a missing development signing identity, or a Release build. Patches need the same Apple team as the installed app. If signing waits for a macOS key prompt, allow access to the matching development key. Do not make port 8887 public. See [hot reload](ASYNC_HOT_RELOAD.md).
+Swift Sim checks native receipts and fences uncertain attempts safely rather than replaying a partial load.
 
-## A Live Edit Did Not Appear
+---
 
-Check the existing request with `swift-sim live-delivery-status --request "<request-id>"`. A queued edit waits for the matching Debug app; return to it when ready. `hot-reloaded` confirms the refresh. Follow the returned guidance for a failure or uncertain result rather than sending the same edit again. A queued edit that fails later appears as `previousFailure` on the agent's next delivery and is explained in Companion. See [hot reload status](ASYNC_HOT_RELOAD.md#request-and-status).
+## Signed Builds & Installs
 
-## Live-Enabled Debug Build Has a Linker Compatibility Failure
+### Signing or provisioning fails during a build
+Inspect the Xcode signing error in the build output:
+- Confirm your Apple Development Team, bundle ID, registered iPhone UDID, capabilities, and provisioning profile.
+- Approve only a matching macOS keychain prompt for your development key with **Always Allow**.
+- Keep bundle ID, team, and compatible entitlements unchanged so iOS updates in place without wiping app data.
 
-Some Apple linkers can emit unresolved self-imports for private aliases in native libraries when global `-interposable` is enabled. During a managed Debug build, Swift Sim reads the app target's LinkFileList just before linking and scopes interposability to external definitions in its compiled objects. Linked static archives are outside that list. Swift Sim checks the final Debug image, then registers the app target's Swift compiler commands before packaging. Those commands retain the inputs needed to import linked dependencies. See [InjectionIII issue 569](https://github.com/johnno1962/InjectionIII/issues/569).
+### Live-enabled Debug build has a linker compatibility failure
+Some Apple linkers emit unresolved private self-imports when global `-interposable` is combined with static archives or native libraries (for example, Rust static libraries).
 
-If Swift Sim cannot confirm the scoped link or finds unresolved private self-imports, it tries a normal signed Debug archive. The archive must pass the compatibility check before export. A successful fallback reports that hot reload is off for that build. If the archive also fails, check the target's Debug link diagnostics for private aliases or custom interposition flags. Cold-launch a successfully installed live-enabled Debug build before sending a live edit.
+During managed Debug builds, Swift Sim automatically scopes `-interposable` to your app target's own `LinkFileList` objects and verifies the linked binary before packaging. If scoped linking still cannot produce a valid live-enabled binary, Swift Sim falls back to a normal signed Debug build (`archiveFallback: true`, with hot reload disabled for that build) instead of failing or shipping a broken binary.
 
-## The Temporary Delivery Link Fails
+- Do not add a global classic-linker override or apply interposition flags to Release builds.
+- Check your target's Debug `OTHER_LDFLAGS` for conflicting custom interposition flags.
 
-Check `swift-sim device-delivery-status` and `~/.swift-sim/device-delivery.log`. If the delivery process is stale, run `swift-sim device-delivery-stop` and build again. Device installation does not require Tailscale. Do not expose the Simulator helper as a workaround.
+### Install link failed or managed tunnel is temporarily unavailable
+- If a managed Cloudflare tunnel is briefly unreachable, your `.ipa` is already saved (`install-link-pending`) — Swift Sim retries the connection automatically. You do not need to rebuild.
+- For a stale Quick Tunnel, check `swift-sim device-delivery-status` and run `swift-sim device-delivery-stop`.
+- Device install links work without Tailscale.
 
-## An Install Link Expired
-
-Open the saved build in Companion and tap **Create new install link**. The Mac must be online and the saved IPA must still exist. If it does not, ask the agent for a new build. A temporary link can also end when the Mac sleeps, restarts or loses internet access.
-
-## A new build fails
-
-Confirm a previous successful device build, pairing, Tailscale on both devices, an awake Mac and helper, and the saved project path. **New build** uses the current working tree, including uncommitted changes. If the bundle identifier or signing team changed, create a new trusted device build on the Mac. See [setup](SETUP.md#build-from-your-iphone).
-
-## The App Was Installed As A Second App
-
-A different bundle identifier or signing team creates a different app identity. Use the original values for updates that must preserve app data.
-
-## Login Or Keychain Data Is Missing After An Update
-
-Compare the old and new signing team, keychain access groups and app-group entitlements before installing another update.
-
-## Simulator Preview Is Not Configured
-
-This does not block iPhone builds. Connect both devices to the same Tailnet and run `tailscale serve 47217` followed by `swift-sim setup-status`. Continue when it reports `ok: true`; use its suggested remote URL. Do not use Tailscale Funnel.
-
-## The Companion Shows No Mac Or A Gray Status
-
-Tap **Connect your Mac > Set up with agent** and share the request with the local agent. Check Tailscale and internet access on both devices. They need the same Tailnet, not the same Wi-Fi or a USB cable. For manual pairing, run `swift-sim setup-status` and `swift-sim pair`; open or paste the returned link in Companion.
-
-## QR Pairing Fails
-
-Check `swift-sim setup-status` for `ok: true`, then run `swift-sim pair --qr` and scan from **Mac connection > Scan code**. Invitations are single-use and expire after five minutes by default. Generate a new one if expired, used, or verification failed after a scan. If camera access is unavailable, use the link from `swift-sim pair` instead. See [pairing](SETUP.md#pair-the-iphone-with-the-mac).
-
-## An HTTPS Link Opens Safari
-
-For a device build, tap **Open in Swift Sim to Install**. If iOS does not switch apps, copy and paste the link into Companion. **Install directly** does not add the build to Companion history. For a Simulator session, use or paste the printed `swift-sim://session/...` link.
-
-## Installation Is Not Verified
-
-**Install opened** means a handoff was opened, not that installation finished. `unknown` means the phone could not be reached, not that installation failed. Check the exact build when the phone is reachable:
+### Multiple iPhones reachable / wrong iPhone checked for install status
+Pass `--device <id>` on `deliver-change` or `deliver-build` to choose a specific iPhone, or link the iPhone Companion should check for installed versions:
 
 ```sh
-swift-sim list-apps
-swift-sim verify-device-build --build-id "<build-id>"
+swift-sim link-inventory-device --device <device-id>
 ```
 
-A verified **Installed** result identifies the requested bundle version. If the result says `different-version` or `not-installed`, check the intended build and install it if needed.
+Open and confirm the printed pairing-scoped link in **Swift Sim Companion** on the intended iPhone to complete binding.
 
-## The Same App Appears Twice
+### Not enough free disk space for builds
+Reclaim obsolete compiler and build caches without deleting your source code or app data:
 
-Run `swift-sim list-apps` and compare bundle identifiers and signing teams. A different identifier or team creates a separate app identity.
+```sh
+swift-sim prune-build-caches          # preview what can be freed
+swift-sim prune-build-caches --apply  # reclaim space
+```
 
-## The Simulator Is Blank, Frozen, Or Behind
+---
 
-Run `swift-sim setup-status` and inspect `~/.swift-sim/helper.log`. For `native-companion`, keep the session open while the decoder requests a new keyframe; create a new session if recovery fails. The `serve-sim` compatibility path can be slower on cellular. Do not use an unscoped `serve-sim --kill`.
+## App Testing & Simulator Previews
 
-## Keyboard Input Is Delayed
+### App Testing stopped or won't connect after an iPhone reboot
+After an iPhone restarts, iOS requires an Apple developer connection (USB or trusted Xcode Wi-Fi) once to remount its developer image. Reconnect to your Mac's Wi-Fi or USB, then ask your agent to reconnect testing. If the testing app is running but unreachable, check its notification for **Enable Remote Access**.
 
-Current Companions use **Live Keyboard**. If the old **Send Text** sheet appears, update the Companion and restart the helper.
+### Simulator preview is blank, frozen, or lagging
+1. Check `swift-sim setup-status` and confirm the private Tailscale Serve route is healthy.
+2. Wait a few seconds for the native H.264 decoder to request a keyframe before starting a new session.
+3. Never run an unscoped `serve-sim --kill` (it can terminate another task's session).
 
-## Local State Did Not Move To SQLite
+---
 
-The helper moves existing installs to SQLite when it starts. If that fails, Swift Sim keeps working from its JSON files and retries about once a day. The reason code is in `~/.swift-sim/storage-migration.json` and `~/.swift-sim/helper.log`. The original JSON files are never modified; after a successful move they are kept as backups for 30 days.
+## Sharing diagnostics with your agent
 
-## Reset Local State
-
-Stop active delivery with `swift-sim device-delivery-stop`. State lives under `~/.swift-sim`, mainly in `state.sqlite`. Do not edit that database by hand. For a clean reset, stop the helper and move the whole directory aside rather than deleting individual files.
+If an error appears on your iPhone, tap **Details → Copy details** and paste it into your coding agent. The report includes the exact build or request ID and automatically redacts tokens, private URLs, signing keys, and local paths.

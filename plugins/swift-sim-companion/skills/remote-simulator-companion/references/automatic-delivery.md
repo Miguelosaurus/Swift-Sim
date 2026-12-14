@@ -1,69 +1,58 @@
 # Automatic phone delivery
 
-When the user says they want to test the app on their phone, treat phone delivery
-as part of completing subsequent changes for that same app in the current thread.
-Carry that preference and project/scheme through handoffs. Do not create a global
-preference, watcher, second agent, screenshot loop or background testing session.
-Explicit code-only/no-phone instructions override it. A new project or ambiguous
-target needs a fresh binding; never deliver unrelated work to the previous app.
+Read when routing signed builds automatically, checking unified delivery status, or selecting a specific iPhone target.
 
-Use `deliver-change` once per completed logical change. Its default signed-build
-fallback uses Debug and automatic installation. `--configuration` remains explicit
-when a different build is requested. `--install link` requests only the traditional
-link handoff. Existing hot reload admission, state retention and receipt checks
-remain authoritative; an absent app never turns a compatible edit into a rebuild.
+## How signed-build routing works
 
-For a required build, the command prefers the existing paired Mac's private HTTPS
-origin when available. It first tries native Xcode installation to a unique
-reachable, developer-paired physical iPhone covered by the signed profile. Device
-identity and actual developer connectivity select this route, not Wi-Fi names.
-Multiple eligible phones are not guessed; `--device` can select an established
-target. No new pairing, runner, private phone API, Rust build or dependency is
-required. A native install can work over a usable Wi-Fi/USB developer connection;
-fresh cellular developer transport remains unqualified.
+When `deliver-change` requires a signed build (default `--configuration Debug`, `--install auto`), Swift Sim routes in order:
 
-Automatic builds hold delivery if project inputs change during compilation.
-Resolve the concurrent work before preparing another delivery; do not force an
-install of that mixed build.
+1. **Native Xcode install** — if one unique, developer-paired physical iPhone covered by the signed profile is reachable over Wi-Fi or USB (selected by device identity and actual developer connectivity, not Wi-Fi network name). Fresh cellular developer transport is unqualified.
+   - If multiple eligible phones are reachable, Swift Sim refuses to guess. Pass `--device <id>` to select one; a successful install or exact version check saves that selection for the app and signing team.
+   - To link a specific Xcode iPhone for installed-version checks in Companion, run `swift-sim link-inventory-device --device <id>`, then have the user open and confirm the printed pairing-scoped link in Swift Sim Companion on that intended iPhone.
+2. **Foreground install prompt** — if native installation is unavailable before submission and the target is a compatible Debug app, Swift Sim queues a foreground install request (preferring the paired Mac's private HTTPS origin when available). See [foreground installs](foreground-installs.md).
+3. **Install link fallback** — if the foreground SDK/engine is unavailable or `--install link` was passed, Swift Sim returns a saved install link and sends the build-ready alert.
 
-If native installation is unavailable before submission, the helper queues the
-existing foreground install request. The user unlocks and returns to the app,
-then confirms Install/Download. If its SDK/engine is unavailable, a normal saved
-install link may be the fallback. Never invoke app-control to confirm a prompt.
+### Concurrent edit hold
 
-`installed` confirms requested version/build inventory (or a saved launch receipt
-in status), not an exact device-side binary hash or successful app launch.
-`install-queued` means wait and return to the app. `install-prompt-requested` means
-confirm on the phone, not installed. `install-unconfirmed` requires inspection;
-never repeat delivery or switch routes after possible submission. The helper's
-native per-app journal is private, locked and bounded. A lost native reply is
-reconciled through scoped inventory, with no second installation command.
-An uncertain native handoff retains its private staging material and blocks
-another build until that operation can be inspected safely; a version observation
-alone does not authorize deleting possibly active install inputs.
+Automatic builds snapshot project inputs before compiling. If inputs change during compilation, Swift Sim holds delivery and returns `BUILD_INPUTS_CHANGED`. Resolve the concurrent edits and run `deliver-change` again rather than forcing a mixed build.
 
-Save the returned `delivery.requestId` (the saved build ID). Read progress without
-building or resubmitting:
+## Deliver an existing saved build
+
+To deliver a build that already finished without compiling again:
 
 ```sh
-swift-sim build-delivery-status --build-id <id> --project <App.xcodeproj> --scheme <App>
+swift-sim deliver-build \
+  --build-id <id> \
+  --project "<App.xcodeproj>" \
+  --scheme "<App>"
 ```
 
-Use `--workspace` when applicable. For live requests, keep using
-`live-delivery-status --request <id>`. These reuse the respective existing build
-and live operation identities; there is no new queue or daemon. The separate
-[foreground-install reference](foreground-installs.md) covers queue cancellation,
-expiry and iOS restrictions. Ordinary notifications and hot reload never import
-the native installer adapter.
+Use `--workspace` for workspaces and optional `--device <id>` to choose a specific iPhone.
 
+## Check status without resubmitting
 
-For one shared per-app status matching Swift Sim and its notification copy, use
-`swift-sim delivery-status --project <App.xcodeproj> --scheme <App>` (or
-`--workspace`, or an existing `--app-id`). Follow `status.message` and
-`status.nextAction`; only `completionVerified: true` confirms completion.
-This reads the existing paired feed once and never retries, builds, opens an
-installer or starts App Testing. Missing/stale status is uncertainty, not an
-empty queue. Use only after delivery or for explicit progress/recovery, never
-before every warm edit.
+Use these read-only commands after delivery or for recovery — never as a preflight before a warm edit:
 
-If `notification.code` is `NOTIFICATION_UNAVAILABLE`, report it and follow `notification.nextAction`; preserve the returned installation state and do not repeat delivery.
+```sh
+# Shared per-app status matching Companion and notification copy
+swift-sim delivery-status --project "<App.xcodeproj>" --scheme "<App>"
+
+# Specific signed-build delivery status
+swift-sim build-delivery-status --build-id <id> --project "<App.xcodeproj>" --scheme "<App>"
+
+# Specific live hot-reload request status
+swift-sim live-delivery-status --request <id>
+```
+
+`delivery-status` also accepts `--workspace` or `--app-id`.
+
+## Interpreting states
+
+| State / field | Meaning | Next step |
+| --- | --- | --- |
+| `installed` | Requested version/build confirmed via device inventory or saved launch receipt (not an executable hash or guaranteed launch). | Done; report the message. |
+| `install-queued` | Waiting for the matching Debug app to open in the foreground. | Tell the user to unlock and return to the app. |
+| `install-prompt-requested` | iOS accepted the prompt handoff; user must still tap Install (and Download on cellular). | Wait for confirmation; never use `app-control` to tap iOS prompts. |
+| `install-unconfirmed` | Native reply was lost or handoff is uncertain. | Inspect with `build-delivery-status` or `delivery-status`. Never repeat delivery, start another build, switch to OTA, or manually delete staging inputs while uncertainty remains — a version observation alone cannot authorize deleting possibly active native staging inputs; staging stays locked until inventory reconciles it. |
+| `completionVerified: true` | Authoritative completion in `delivery-status`. | Only this flag proves completion; missing or stale status means uncertainty, not an empty queue. |
+| `notification.code: NOTIFICATION_UNAVAILABLE` | Alert could not be sent/queued. | Report it and follow `notification.nextAction`; preserve the install state and do not repeat delivery. |

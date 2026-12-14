@@ -673,11 +673,13 @@ final class ActivityTests: XCTestCase {
     func testPresentationDiagnosticsDistinguishPermissionFromBannerAndSummarySettings() {
         XCTAssertNil(CompanionNotifications.deliveryMessage(authorization: .denied, alerts: .disabled, style: .none, scheduled: .disabled))
         XCTAssertTrue(CompanionNotifications.deliveryMessage(authorization: .provisional, alerts: .enabled, style: .banner, scheduled: .disabled)?.contains("quietly") == true)
-        XCTAssertTrue(CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .disabled, style: .banner, scheduled: .disabled)?.contains("alerts are off") == true)
-        XCTAssertTrue(CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .enabled, style: .none, scheduled: .disabled)?.contains("banners are off") == true)
+        XCTAssertTrue(CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .disabled, style: .banner, scheduled: .disabled)?.contains("Alerts are off") == true)
+        let noBanner = CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .enabled, style: .none, scheduled: .disabled)
+        XCTAssertTrue(noBanner?.contains("Banners are off") == true)
+        XCTAssertTrue(noBanner?.contains("may still appear") == true)
         XCTAssertTrue(CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .enabled, style: .banner, scheduled: .enabled)?.contains("Scheduled Summary") == true)
         let allowed = CompanionNotifications.deliveryMessage(authorization: .authorized, alerts: .enabled, style: .banner, scheduled: .disabled)
-        XCTAssertTrue(allowed?.contains("allow alerts") == true)
+        XCTAssertTrue(allowed?.contains("Alerts are enabled") == true)
         XCTAssertFalse(allowed?.contains("delivered successfully") == true)
     }
 

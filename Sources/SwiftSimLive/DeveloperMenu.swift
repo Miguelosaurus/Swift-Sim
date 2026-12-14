@@ -312,7 +312,7 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
             timeoutTask?.cancel()
             receipt.cancel()
             isSaving = false
-            message = "Connection lost. Saving is unconfirmed; check the report on your Mac before retrying."
+            message = "Connection lost — couldn't confirm if the report saved. Check your Mac before retrying."
         }
     }
 
@@ -721,7 +721,7 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
             guard !Task.isCancelled, let self,
                   self.receipt.expire(now: ProcessInfo.processInfo.systemUptime) else { return }
             self.isSaving = false
-            self.message = "Saving is unconfirmed. Check the report on your Mac before retrying."
+            self.message = "Couldn't confirm if the report saved. Check your Mac before retrying."
         }
     }
 

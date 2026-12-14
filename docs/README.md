@@ -1,55 +1,44 @@
-# Swift Sim Documentation
+# Documentation Guide
 
-Use this page to find the correct document for your task.
+Start here to find the right guide for your task.
 
 ## Get Started
 
-- [Setup](SETUP.md): install Swift Sim, prepare signing, and build the first app
-- [App library](APP_LIBRARY.md): icons, build status and concise version history
-- [Developer tools](DEVELOPER_MENU.md): Debug menu and agent context on demand
-- [Optional app testing](APP_CONTROL.md): scoped phone UI commands with a separate runner
-- [Asynchronous Hot Reload](ASYNC_HOT_RELOAD.md): queue requests, reconnect, capability requirements and iOS limits
-- [Agent Workflows](AGENT_WORKFLOWS.md): use Swift Sim with Codex, Cursor, Claude Code, or OpenCode
-- [Troubleshooting](TROUBLESHOOTING.md): recover from a reported problem
+- [Setup](SETUP.md) — install the Mac CLI, pair your iPhone, add `SwiftSimLive`, and update Swift Sim.
+- [Agent Workflows](AGENT_WORKFLOWS.md) — how Codex, Cursor, Claude Code, and OpenCode deliver changes automatically.
+- [TestFlight](TESTFLIGHT.md) — iPhone Companion beta access and availability.
 
-## Understand The System
+## Delivery & Hot Reload
 
-- [Architecture](ARCHITECTURE.md): components, transport paths, APIs, and stored data
-- [Security](SECURITY.md): trust boundaries, tokens, signing, and network exposure
-- [Privacy](PRIVACY.md): data handled by the iPhone app and third-party services
+- [Async Hot Reload](ASYNC_HOT_RELOAD.md) — what edits hot reload, state preservation, queued updates, and desired-source restoration.
+- [Foreground Installs](FOREGROUND_INSTALLS.md) — in-app iOS install prompts for integrated Debug apps.
+- [Managed Delivery](MANAGED_DELIVERY.md) — optional enrolled Cloudflare tunnel for stable signed-build install links.
+- [Xcode Build History](XCODE_BUILD_IMPORT.md) — recording ordinary Xcode Build/Run output in your app library.
 
-- [Get help from your agent](GETTING_HELP.md): copy a problem and its context without retyping it.
+## iPhone App & Testing
 
-## Contribute And Release
+- [App Library](APP_LIBRARY.md) — browsing apps, builds, install status, and starting **New build** from your phone.
+- [Developer Menu & App Context](DEVELOPER_MENU.md) — in-app Debug menu, element inspection, screenshots, saved reports, and in-app tools.
+- [App Testing](APP_CONTROL.md) — opt-in, time-limited full-UI testing and scroll frame-timing measurement.
+- [Notifications](NOTIFICATIONS.md) — activity inbox, alert settings, and optional APNs push setup.
 
-- [Development](DEVELOPMENT.md): build, test, and validate a source checkout
-- [TestFlight](TESTFLIGHT.md): beta description, test plan, and review notes
-- [Releasing](RELEASING.md): coordinated versions, qualification and publication gates
-- [Contributing](../CONTRIBUTING.md): contribution requirements and pull-request expectations
-- [Changelog](../CHANGELOG.md): notable changes by release
+## System & Help
 
-## Engineering Evidence
+- [Architecture](ARCHITECTURE.md) — components, SQLite state, network routes, and transport boundaries.
+- [Security](SECURITY.md) — trust model, token lifecycles, and network exposure limits.
+- [Privacy](PRIVACY.md) — what stays on your Mac and iPhone, and what crosses each transport.
+- [Troubleshooting](TROUBLESHOOTING.md) — symptom-based diagnosis and recovery steps.
+- [Getting Help](GETTING_HELP.md) — reporting issues safely with redacted diagnostics.
 
-[Hot Reload Evidence](evidence/README.md) contains physical-device results and mechanism boundaries. These documents support product claims. They are not setup guides.
+## Contribute & Release
 
-## Internal Records
+- [Contributing](../CONTRIBUTING.md) — local setup, verification commands, and pull request guidelines.
+- [Development](DEVELOPMENT.md) — contributor build, test, and benchmark workflows.
+- [Releasing](RELEASING.md) — coordinated versioning and release qualification gates.
+- [Changelog](../CHANGELOG.md) — release history.
 
-[Internal Documentation](internal/README.md) contains implementation plans and completed review records. End users do not need these documents.
+## Reference Records (Historical)
 
-## Writing Rules
-
-Public procedures use a controlled, direct style:
-
-- Give one action in each step.
-- Put the condition before the action.
-- Use the exact command, UI label, result, and state name.
-- State the expected result after a command.
-- Use the same term for the same feature in every document.
-- Keep implementation details out of task instructions unless they affect safety or recovery.
-- Do not report **Installed** until helper and device verification proves the exact version.
-
-Code identifiers, commands, API routes, Apple terms, and product names are technical terms. Do not simplify or rename them.
-
-- [Activity and notifications](NOTIFICATIONS.md): inbox, optional push, app handoff and remote launch history.
-
-- [Ordinary Xcode builds](XCODE_BUILD_IMPORT.md): bounded metadata import, exact install evidence, and explicit exports.
+- `docs/evidence/` — dated qualification matrices and physical-device test reports.
+- `docs/internal/` — maintainer design notes, architecture plans, and audits.
+- [Shared Agent Skill](../plugins/swift-sim-companion/skills/remote-simulator-companion/SKILL.md) — machine-executed instructions bundled into supported coding agents.

@@ -1,54 +1,30 @@
-# TestFlight Beta
+# TestFlight
+
+Install **Swift Sim Companion** on your iPhone through Apple TestFlight or by building it directly from Xcode.
 
 ## Availability
 
-Checked November 29, 2026 through App Store Connect. Companion **0.6.15 (23.1)**
-is ready for internal testing and its external submission is **Waiting for
-Review**. Swift Sim 0.6.26 waits briefly for retention locks with explicit
-deferred reasons and reports when the paired iPhone is offline in Tailscale
-during a waiting hot reload. The 0.6.24 Companion build (build 25) works with
-this update.
+Swift Sim Companion is distributed through TestFlight public beta when an approved, unexpired build is active:
 
-## Beta Description
+- **Join the public beta:** [https://testflight.apple.com/join/HMUUFYNK](https://testflight.apple.com/join/HMUUFYNK) (check [GitHub Releases](https://github.com/Miguelosaurus/Swift-Sim/releases) for current review/expiration status).
+- **Build from source anytime:** If the public beta is between reviews or expired, open `Companion/SwiftSimCompanion.xcodeproj` in Xcode, select your Apple Development Team and a unique bundle identifier, and run it directly onto your iPhone.
 
-Build with the coding agent on your Mac and test changes on your real iPhone
-from anywhere. Swift Sim groups your apps and builds, shows the latest update,
-and delivers compatible edits to prepared development-signed Debug apps over
-private Tailscale. Changes that need a full build use Xcode signing, a reachable
-native developer install, or an iOS-confirmed install handoff.
+### What works in the public beta
 
-Source files and signing stay on your Mac. No Swift Sim account is required.
-Activity updates are available in the app; background alerts need a separately
-configured sender and are not included by default for public-beta testers.
-Optional developer context, approved app testing and Simulator previews stay
-separate from ordinary delivery.
+- Pairing with your Mac over your private Tailnet (QR code or link)
+- App Library, build history, **New build**, and temporary install links
+- Activity inbox and in-app alerts
+- **Test with agent** (opt-in App Testing approval)
+- Optional live Mac Simulator previews
 
-## What to Test
+For background APNs push availability in the public beta vs. self-built Companions, see [Notifications — Public Beta Availability](NOTIFICATIONS.md#public-beta-availability).
 
-- Follow the public quickstart on a clean Mac state with a supported local agent.
-- Use the one-time Debug integration/signing/pairing flow, preserving app identity.
-- Apply and restore a reversible body edit over the private route; require exact native applied/refresh proof.
-- Background the Debug app while requesting an edit, then return and confirm it applies once.
-- Make a structural edit and follow the returned native install, queued iOS prompt or install-link path.
-- Confirm the exact installed version and retained app data; an installer callback alone is incomplete.
-- Open a build/update notification when a matching sender is configured; verify it opens the app page and latest build.
-- Without push configured, verify the notification screen explains in-app updates and does not claim background delivery.
-- Verify app icons, latest/previous builds, installed labels, search, archive/restore and build confirmation.
-- Pair by QR or explicit link; expired invitations and replacement Macs must not reuse old credentials.
-- Run interruption, storage-retention and helper-restart checks; keep old uncertainty fenced and current compiler inputs protected.
-- Test optional App Testing only after explicit approval; Stop and duration expiry must end that session.
-- Exercise optional Simulator preview independently; it is not proof of physical cellular delivery.
+## Keeping Companion and Mac in sync
 
-## Beta Review Notes
+Keep your Mac package and Companion on matching releases:
 
-Swift Sim requires Xcode, Node.js 24 (installed by Homebrew), the Swift Sim Homebrew package, and at least one supported local coding agent on a Mac. `swift-sim setup` installs the matching Codex, Cursor, Claude Code, or OpenCode integration and starts the helper. Normal install links work without Tailscale. The TestFlight Companion does not load project patches; the optional live SDK is restricted to the developer's own development-signed Debug app and excluded from Release/TestFlight/App Store app configurations. Tailscale is required for optional live Simulator sessions, remote hot reload, and the companion's **New build** action because those operations privately reach the user's Mac. The iPhone and Mac do not need shared Wi-Fi or USB. The selected agent remains the coding surface; the companion can independently ask the paired Mac to build its current working tree. No Swift Sim account or demo credentials are required.
+```sh
+swift-sim update
+```
 
-Setup instructions: https://github.com/Miguelosaurus/Swift-Sim/blob/main/docs/SETUP.md
-
-Public beta: https://testflight.apple.com/join/HMUUFYNK
-
-Simulator access is HTTPS through the tester's private Tailnet. Device builds can use private Tailscale delivery or a separate token-scoped gateway through an expiring install link; pairing, app-library deletion, and simulator controls are not exposed through that install gateway. Xcode uses the tester's configured Apple Developer account for signing.
-
-## Public Link Copy
-
-Build with your Mac-hosted coding agent and test changes on your iPhone from anywhere. Swift Sim combines supported Debug hot reload, Xcode-signed updates and an organized app library over a private Mac connection.
+Update the iPhone app through TestFlight (or re-run from Xcode if self-built).

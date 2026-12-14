@@ -1027,44 +1027,44 @@ function emptyResult() {
 function printHelp() {
   console.log(`Swift Sim ${packageJSON.version}
 
-Usage:
-  swift-sim setup                 Configure the helper and detected coding agents
-  swift-sim link-inventory-device --device <id>  Link a specific Xcode iPhone for installed-version checks
-  swift-sim doctor [--json]       Check install and optional Simulator setup
-  swift-sim update                Update Homebrew and detected agent integrations
-  swift-sim notifications ...    Configure or inspect Apple push delivery
-  swift-sim build-device ...      Build a signed iPhone install
-  swift-sim resume-device-build   Finish a preserved Debug build with --build-id
-  swift-sim live-status ...       Check remote on-device hot reload readiness
-  swift-sim app-context ...       Read Debug context; --elements, --screenshot or --report latest on demand
-  swift-sim app-control ...       Optional, on-demand testing through a separately installed phone runner
-  swift-sim request-install ...   Ask a matching Debug app to show iOS installation confirmation; --build-id, --status, --cancel
-  swift-sim app-tools ...         Set a Debug app override, --refresh-screen, or --tap/--tap-label/--long-press/--swipe/--scroll/--type
-  swift-sim live-start ...        Launch the debug-only live patch engine
-  swift-sim classify-change ...   Decide whether a Swift edit can hot reload
-  swift-sim deliver-change ...    Deliver edits: --after <file> (repeatable), optional --before <snapshot>; --install auto|link
-                                 Explicit --before snapshots pair with --after files in order, starting with the first
-  swift-sim integrate-xcode ...   Add/remove bounded Debug build hooks
-  swift-sim import-xcode-build ... Record signed Xcode output without copying it
-  swift-sim export-xcode-build ... Export one recorded app to a new local IPA
-  swift-sim qualify-xcode-build ... Validate explicit compiler context and phone proof
-  swift-sim deliver-build ...     Install or queue an existing signed build
-  swift-sim build-delivery-status ...  Read a build delivery without resubmitting
-  swift-sim recover-delivery      Recover an existing blocked delivery safely
-  swift-sim delivery-status       Read shared app delivery status (no retry)
-  swift-sim live-delivery-status  Read a queued request with --request
-  swift-sim live-delivery-cancel  Cancel a queued request with --request before native application
-  swift-sim live-desired-revoke   Revoke restoration for a qualified Debug project/scheme
-  swift-sim list-apps [--archived] List managed prototype apps and build history
-  swift-sim prune-build-caches    Preview obsolete compiler caches; --apply reclaims them
-  swift-sim verify-device-build    Verify an install on a reachable iPhone
-  swift-sim archive-app ...        Archive or restore an app from the library
-  swift-sim delete-app ...         Delete local app history and artifacts
-  swift-sim start-session ...     Open a live Simulator session
-  swift-sim pair                  Pair iPhone for remote builds and Simulator access
-  swift-sim serve                 Run the local helper in the foreground
-
-iPhone app installs are the universal workflow and do not require Tailscale.
-Remote hot reload is optional, debug-only, and falls back to a signed update link.
-Live Simulator preview is optional and uses private Tailscale access.`);
+Setup & Connection:
+  swift-sim setup                  Configure the Mac helper, live engine, and coding agents
+  swift-sim doctor [--json]        Check readiness across device builds, hot reload, and Simulator
+  swift-sim update                 Update the Homebrew package and agent integrations
+  swift-sim pair [--qr]            Pair your iPhone with this Mac (link or 5-minute QR code)
+  swift-sim link-inventory-device --device <id>  Choose the iPhone used for install checks
+  swift-sim notifications ...      Configure, inspect, or disable optional Apple push alerts
+  swift-sim serve                  Run the localhost Mac helper in the foreground
+Delivering Changes & Builds:
+  swift-sim deliver-change ...     Deliver completed edits automatically (--after <file>, optional --before, --install auto|link)
+  swift-sim build-device ...       Compile and sign an iPhone .ipa (--notify-install, --delivery, --remote-base-url)
+  swift-sim deliver-build ...      Install or queue an existing saved build (--build-id)
+  swift-sim resume-device-build    Finish compiler registration on a preserved Debug build (--build-id)
+  swift-sim request-install ...    Queue, check (--status), or cancel (--cancel) a foreground iOS install prompt
+  swift-sim verify-device-build    Check whether a build is installed on a reachable iPhone
+Status, Recovery & Live Engine:
+  swift-sim delivery-status        Read shared per-app delivery status (read-only)
+  swift-sim build-delivery-status  Read status for a signed-build delivery (read-only)
+  swift-sim live-delivery-status   Read status for a live edit (--request <id>)
+  swift-sim live-delivery-cancel   Cancel a queued live edit before apply (--request <id>)
+  swift-sim recover-delivery       Recover a blocked delivery or stopped helper/engine safely
+  swift-sim live-status ...        Inspect Debug hot-reload readiness for a project
+  swift-sim live-start ...         Start the Debug-only live patch engine
+  swift-sim classify-change ...    Check whether a Swift edit can hot reload
+  swift-sim live-desired-revoke    Revoke automatic relaunch restoration for a Debug app
+Debug Inspection & Testing:
+  swift-sim app-context ...        Read Debug runtime status, --elements, --screenshot, or --report latest
+  swift-sim app-tools ...          Set Debug overrides, --refresh-screen, or --tap/--tap-label/--long-press/--scroll/--swipe/--type
+  swift-sim app-control ...        Opt-in, time-limited full-UI testing on iPhone (swift-sim app-control help)
+  swift-sim start-session ...      Open an optional live Mac Simulator preview
+App Library & Xcode History:
+  swift-sim list-apps [--archived] List managed apps and build history
+  swift-sim archive-app ...        Archive or restore an app in your library
+  swift-sim delete-app ...         Delete local build history and artifacts for an app
+  swift-sim prune-build-caches     Preview obsolete compiler caches (--apply to reclaim space)
+  swift-sim integrate-xcode ...    Add or remove (--remove) the Xcode Debug build-history hook
+  swift-sim import-xcode-build ... Record a signed Xcode Debug .app without copying artifacts
+  swift-sim export-xcode-build ... Export a recorded app to a local .ipa
+  swift-sim qualify-xcode-build    Experimental: qualify an .xcresult bundle for live hot reload
+Lanes: Signed installs work without Tailscale. Hot reload is Debug-only over Tailscale; Simulator previews and App Testing are opt-in.`);
 }

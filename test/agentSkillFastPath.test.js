@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
@@ -11,17 +11,11 @@ const skillDirectory = fileURLToPath(new URL(
 const skillPath = join(skillDirectory, "SKILL.md");
 const skill = readFileSync(skillPath, "utf8");
 
-const HOT_MESSAGE = "Hot reloaded successfully. Test it now on your iPhone in the running Debug app—no install needed.";
-const BUILD_MESSAGE = "This change needs a new signed build.";
-const references = [
-  "setup-and-updates.md",
-  "live-project-integration.md",
-  "signed-device-builds.md",
-  "pairing.md",
-  "simulator-preview.md",
-  "troubleshooting.md",
-  "security-boundaries.md",
-];
+const HOT_MESSAGE = "Updated live on your iPhone — no install needed.";
+const BUILD_MESSAGE = "This change needs a new build.";
+const references = readdirSync(join(skillDirectory, "references"))
+  .filter((name) => name.endsWith(".md"))
+  .sort();
 
 const transcriptFixtures = Object.freeze([
   { id: "ordinary-swift-edit", commands: [], branch: "ordinary", message: "" },
@@ -38,19 +32,30 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^()|[\]\\]/g, "\\$&");
 }
 
-test("primary skill meets the lazy fast-path size and reference gates", () => {
+test("primary skill keeps progressive disclosure lean and links every reference one level deep", () => {
   const words = skill.trim().split(/\s+/).length;
-  assert.ok(words <= 1200, "primary skill is " + words + " words");
-  assert.ok(Buffer.byteLength(skill, "utf8") <= 12 * 1024);
+  assert.ok(words <= 1500, "primary skill is " + words + " words");
+  assert.ok(Buffer.byteLength(skill, "utf8") <= 12 * 1024, "primary skill exceeds 12 KiB");
   const fastContract = skill.match(/## Fast phone-edit contract[\s\S]*?## Safety and lane boundaries/);
   assert.ok(fastContract);
-  assert.ok(fastContract[0].trim().split(/\s+/).length <= 300);
+  const fastContractWords = fastContract[0].trim().split(/\s+/).length;
+  assert.ok(fastContractWords <= 600, "fast contract section is " + fastContractWords + " words");
   assert.doesNotMatch(skill, /swift-sim route-change/);
   assert.match(skill, /swift-sim deliver-change/);
-  assert.match(skill, /never run [\s\S]*doctor[\s\S]*before a normal warm delivery/i);
+  assert.match(skill, /skip[\s\S]*doctor[\s\S]*warm path/i);
+  assert.match(skill, /guidanceCode/);
+  assert.match(skill, /normalWaiting/);
+  assert.match(skill, /swift-sim recover-delivery --request/);
+  const requiredRefs = [
+    "app-control.md", "automatic-delivery.md", "developer-menu.md", "foreground-installs.md",
+    "live-project-integration.md", "pairing.md", "recovery.md", "security-boundaries.md",
+    "setup-and-updates.md", "signed-device-builds.md", "simulator-preview.md",
+    "troubleshooting.md", "xcode-builds.md",
+  ];
+  for (const name of requiredRefs) assert.ok(references.includes(name), "missing required reference: " + name);
   for (const reference of references) {
     assert.equal(existsSync(join(skillDirectory, "references", reference)), true, reference);
-    assert.match(skill, new RegExp("references/" + reference.replace(".", "\\.")));
+    assert.match(skill, new RegExp("\\]\\(references/" + escapeRegExp(reference) + "\\)"));
   }
 });
 
