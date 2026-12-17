@@ -56,6 +56,11 @@ swift-sim app-control open --app "<exact-bundle-id>" --request "<request-id>"
 ```
 
 Retain the returned `session` and `observation` IDs. Neither a push receipt nor a runner connection alone is UI proof.
+If the app loses foreground focus during your active session while unlocked (for example after sign-in or `devicectl`), re-focus it inside the same session without requesting a new approval or extending the deadline:
+
+```sh
+swift-sim app-control open --app "<exact-bundle-id>" --session <id>
+```
 
 ### 3. Inspect and interact
 
@@ -94,7 +99,7 @@ Restore any temporary search or navigation state, then **always** close the sess
 swift-sim app-control close --session <id>
 ```
 
-Require `runnerStopped: true` to confirm shutdown (an offline phone is not proof of shutdown).
+Require `runnerStopped: true` to confirm shutdown (an offline phone is not proof of shutdown). To release only the local agent lease while leaving an owner-approved bounded runner active for a follow-up `open` within the remaining approved time (without renewing the deadline), pass `--keep-runner`.
 
 ## Boundaries and runner limits
 

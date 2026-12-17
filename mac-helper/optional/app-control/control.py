@@ -75,10 +75,10 @@ def foreground_guidance(detail):
     if locked is True:
         return f"The iPhone is locked (expected {expected}). Unlock the phone, return to {expected}, then inspect it again."
     if front == "com.apple.springboard":
-        return f"Foreground app is com.apple.springboard (Home Screen or a system alert), not {expected}. Dismiss any alert and return to {expected}, then inspect it again."
+        return f"Foreground app is com.apple.springboard (Home Screen or a system alert), not {expected}. Dismiss any alert and return to {expected} (or run app-control open --app {expected} --session <id> to re-focus), then inspect it again."
     if front:
-        return f"Foreground app is {front}, not {expected}. Return to {expected}, then inspect it again."
-    return f"Could not confirm {expected} in front (the runner reported no foreground app). Return to {expected}, then inspect it again."
+        return f"Foreground app is {front}, not {expected}. Return to {expected} (or run app-control open --app {expected} --session <id> to re-focus), then inspect it again."
+    return f"Could not confirm {expected} in front (the runner reported no foreground app). Return to {expected} (or run app-control open --app {expected} --session <id> to re-focus), then inspect it again."
 
 def private_read(path):
     path = Path(path)
@@ -277,8 +277,29 @@ def settling_feedback(result):
     if type(waited) is int and 0 <= waited <= 60_000: feedback["waitedMs"] = waited
     return feedback
 
-def observation(provider, profile, session, root, text_filter=None):
-    info = checked_info(provider, profile, session["app"])
+def ensure_foreground(provider, profile, expected):
+    value = checked_info(provider, profile)
+    system = value.get("system", {})
+    locked = system.get("screen_locked")
+    front = system.get("foreground_app")
+    if locked is False and front == expected:
+        return value
+    if locked is not False or front not in (None, ""):
+        foreground_error(expected, foreground=front, locked=locked)
+    provider.call("activate_app", {"bundle_id": expected})
+    for attempt in range(ACTIVATE_POLL_ATTEMPTS):
+        value = checked_info(provider, profile)
+        system = value.get("system", {})
+        locked = system.get("screen_locked")
+        front = system.get("foreground_app")
+        if locked is False and front == expected:
+            return value
+        if attempt + 1 >= ACTIVATE_POLL_ATTEMPTS or locked is not False or front not in (None, ""):
+            foreground_error(expected, foreground=front, locked=locked)
+        time.sleep(ACTIVATE_POLL_DELAY)
+
+def observation(provider, profile, session, root, text_filter=None, recover_unknown=False):
+    info = ensure_foreground(provider, profile, session["app"]) if recover_unknown else checked_info(provider, profile, session["app"])
     params = {"bundle_id": session["app"], "visible_only": True, "max_elements": 120, "max_children": 100}
     if text_filter: params["filter"] = {"text": text_filter}
     value = provider.call("page_source", params)
@@ -629,7 +650,7 @@ def execute(args, root, provider_factory=Provider):
     a = parse(args)
     allowed = {
         "pair": {"host", "port"}, "configure": {"host", "port", "key_file", "record", "device_id"},
-        "status": set(), "check": set(), "open": {"app", "minutes", "request", "authority"}, "screen": {"session", "filter"},
+        "status": set(), "check": set(), "open": {"app", "minutes", "request", "authority", "session"}, "screen": {"session", "filter"},
         "tap": {"session", "text", "type", "observation", "x", "y"},
         "type": {"session", "text", "text_file", "observation", "clear", "submit"},
         "record-scope": {"session"},
@@ -683,7 +704,7 @@ def execute(args, root, provider_factory=Provider):
         if a.command == "close" and a.keep_runner:
             session = session_for(root, a.session, allow_expired=False)
             return release_session(root, session)
-        if a.command in ["check", "open"]:
+        if a.command == "check" or (a.command == "open" and not a.session):
             reconcile_expired_runner(root)
             if occupied := busy_lease(root): lease_busy(occupied)
         provider = provider_factory(root, profile)
@@ -707,6 +728,47 @@ def execute(args, root, provider_factory=Provider):
             return check_result
         if a.command == "open":
             if not a.app or not BUNDLE.fullmatch(a.app) or a.app.startswith("com.apple."): fail("INVALID_OPTIONS")
+            if a.session:
+                if a.minutes is not None or a.request or a.authority: fail("INVALID_OPTIONS")
+                session = session_for(root, a.session, allow_expired=False)
+                if a.app != session["app"]: fail("APPROVAL_REQUIRED")
+                info = checked_info(provider, profile)
+                remaining = phone_lifetime(info)
+                system = info.get("system", {})
+                if system.get("screen_locked") is not False:
+                    foreground_error(a.app, foreground=system.get("foreground_app"), locked=system.get("screen_locked"))
+                remember_idle_deadline(session, info)
+                private_write(root / "session.json", session)
+                try:
+                    activated = provider.call("activate_app", {"bundle_id": a.app})
+                    for attempt in range(ACTIVATE_POLL_ATTEMPTS):
+                        try:
+                            observed = observation(provider, profile, session, root)
+                            break
+                        except ControlError as error:
+                            if (error.code != "FOREGROUND_REQUIRED"
+                                    or attempt + 1 >= ACTIVATE_POLL_ATTEMPTS
+                                    or (error.detail and error.detail.get("screenLocked") is not False)):
+                                raise
+                            time.sleep(ACTIVATE_POLL_DELAY)
+                except BaseException as error:
+                    detail = error.detail if isinstance(error, ControlError) and error.detail else None
+                    guidance = (foreground_guidance(detail) if detail else GUIDANCE["FOREGROUND_REQUIRED"]) + " Use this session to inspect or close."
+                    failure = {"outcome": "needs-user-action", "code": "APP_CONTROL_FOREGROUND_REQUIRED", "session": session["id"],
+                        "guidance": guidance}
+                    if detail: failure.update(detail)
+                    return failure
+                refocus = {"outcome": "session-open", "session": session["id"],
+                    "expiresInSeconds": int(max(0, lease_deadline(session) - time.time())),
+                    "automaticStopOnPhone": bool(session.get("automaticStopOnPhone")),
+                    "idleEndsAt": session.get("idleEndsAt"),
+                    "settling": settling_feedback(activated), **observed}
+                if remaining is not None:
+                    duration_seconds = info.get("swift_sim_lifetime", {}).get("duration_seconds")
+                    if isinstance(duration_seconds, (int, float)) and not isinstance(duration_seconds, bool):
+                        refocus["runnerDurationMinutes"] = int(duration_seconds // 60)
+                    refocus["runnerSecondsRemaining"] = int(remaining)
+                return refocus
             if a.minutes is not None and not 1 <= a.minutes <= 60: fail("INVALID_OPTIONS")
             info = checked_info(provider, profile)
             remaining = phone_lifetime(info)
@@ -771,9 +833,15 @@ def execute(args, root, provider_factory=Provider):
                     "guidance": guidance}
                 if detail: failure.update(detail)
                 return failure
-            return {"outcome": "session-open", "session": session["id"], "expiresInSeconds": int(seconds),
+            opened_result = {"outcome": "session-open", "session": session["id"], "expiresInSeconds": int(seconds),
                 "automaticStopOnPhone": remaining is not None, "idleEndsAt": session.get("idleEndsAt"),
                 "settling": settling_feedback(activated), **observed}
+            if remaining is not None:
+                duration_seconds = info.get("swift_sim_lifetime", {}).get("duration_seconds")
+                if isinstance(duration_seconds, (int, float)) and not isinstance(duration_seconds, bool):
+                    opened_result["runnerDurationMinutes"] = int(duration_seconds // 60)
+                opened_result["runnerSecondsRemaining"] = int(remaining)
+            return opened_result
         session = session_for(root, a.session, allow_expired=a.command == "close" and not a.keep_runner)
         if a.command == "close":
             if a.keep_runner: return release_session(root, session)
@@ -789,9 +857,9 @@ def execute(args, root, provider_factory=Provider):
             import ipaddress
             return {"outcome": "record-scope", "app": session["app"], "request": session["request"],
                 "peer": str(ipaddress.ip_address(profile["host"])), "expiresAt": lease_deadline(session)}
-        if a.command == "screen": return {"outcome": "observed", **observation(provider, profile, session, root, a.filter)}
+        if a.command == "screen": return {"outcome": "observed", **observation(provider, profile, session, root, a.filter, recover_unknown=True)}
         if a.command == "screenshot":
-            info = checked_info(provider, profile, session["app"])
+            info = ensure_foreground(provider, profile, session["app"])
             value = provider.call("screenshot", {"bundle_id": session["app"], "format": "jpeg", "quality": 0.6, "scale": 1})
             if value.get("scope") != "app" or value.get("scoped_to") != session["app"]: fail("CAPTURE_UNAVAILABLE")
             remember_idle_deadline(session, checked_info(provider, profile, session["app"]))

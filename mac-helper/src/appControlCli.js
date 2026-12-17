@@ -14,6 +14,7 @@ swift-sim app-control status --request <request-id>
 swift-sim app-control open --app <bundle-id> --request <request-id> [--minutes <1-60>]
 swift-sim app-control cancel-request --request <request-id>
 swift-sim app-control open --app <bundle-id> [--minutes <1-60>]
+swift-sim app-control open --app <bundle-id> --session <id>
 swift-sim app-control screen --session <id> [--filter <text>]
 swift-sim app-control tap --session <id> --text <label> [--type <element-type>]
 swift-sim app-control tap --session <id> --observation <id> --x <points> --y <points>

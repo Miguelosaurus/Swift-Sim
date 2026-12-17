@@ -634,4 +634,79 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(settled['outcome'], 'session-open')
         self.assertEqual(settled['app'], APP)
 
+    def test_screen_and_screenshot_recover_null_foreground_while_unlocked_without_touching_input(self):
+        opened = self.opened()
+        self.fake.front = None
+        self.fake.locked = False
+        self.fake.calls = []
+        original_call = self.fake.call
+        def recover_on_activate(method, params=None):
+            if method == 'activate_app' and params and params.get('bundle_id') == APP:
+                self.fake.front = APP
+            return original_call(method, params)
+        with patch.object(self.fake, 'call', side_effect=recover_on_activate), patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+            observed = self.run_control('screen', '--session', opened['session'])
+        self.assertEqual(observed['outcome'], 'observed')
+        self.assertEqual(observed['app'], APP)
+        self.assertIn(('activate_app', {'bundle_id': APP}), self.fake.calls)
+
+        # Screenshot also recovers when runner reports null foreground while unlocked.
+        self.fake.front = None
+        self.fake.calls = []
+        with patch.object(self.fake, 'call', side_effect=recover_on_activate), patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+            shot = self.run_control('screenshot', '--session', opened['session'])
+        self.assertEqual(shot['outcome'], 'captured')
+        self.assertIn(('activate_app', {'bundle_id': APP}), self.fake.calls)
+
+        # Input commands (tap) never auto-activate when foreground is null.
+        self.fake.front = None
+        self.fake.calls = []
+        with self.assertRaises(c.ControlError) as tap_err:
+            self.run_control('tap', '--session', opened['session'], '--text', 'Continue')
+        self.assertEqual(tap_err.exception.code, 'FOREGROUND_REQUIRED')
+        self.assertTrue(all(m == 'device_info' for m, _ in self.fake.calls))
+
+        # When another real app is in front, screen still fails closed without activating.
+        self.fake.front = 'com.swiftsim.companion'
+        self.fake.calls = []
+        with self.assertRaises(c.ControlError) as other_err:
+            self.run_control('screen', '--session', opened['session'])
+        self.assertEqual(other_err.exception.code, 'FOREGROUND_REQUIRED')
+        self.assertTrue(all(m == 'device_info' for m, _ in self.fake.calls))
+
+    def test_open_with_active_session_refocuses_same_app_without_extending_lease(self):
+        self.configure()
+        self.fake.version = c.BOUNDED_VERSION
+        self.fake.caps.extend(['swift_sim_lifetime_v1', 'swift_sim_duration_v1', 'swift_sim_idle_expiry_v1'])
+        self.fake.duration = 3600
+        self.fake.lifetime = 3550
+        opened = self.run_control('open', '--app', APP)
+        self.assertEqual(opened['runnerDurationMinutes'], 60)
+        self.assertEqual(opened['runnerSecondsRemaining'], 3550)
+        before_session = c.private_read(self.root / 'session.json')
+
+        # Another app comes to front (e.g. sign-in or devicectl); open --session re-focuses without SESSION_BUSY.
+        self.fake.front = 'com.apple.springboard'
+        self.fake.calls = []
+        original_call = self.fake.call
+        def activate_restores(method, params=None):
+            if method == 'activate_app' and params and params.get('bundle_id') == APP:
+                self.fake.front = APP
+            return original_call(method, params)
+        with patch.object(self.fake, 'call', side_effect=activate_restores), patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+            refocused = self.run_control('open', '--app', APP, '--session', opened['session'])
+        self.assertEqual(refocused['outcome'], 'session-open')
+        self.assertEqual(refocused['session'], opened['session'])
+        self.assertEqual(refocused['app'], APP)
+        self.assertEqual(refocused['runnerDurationMinutes'], 60)
+        after_session = c.private_read(self.root / 'session.json')
+        self.assertEqual(after_session['expiresAt'], before_session['expiresAt'])
+
+        # Refocusing refuses different app, lease flags, wrong session, and locked screen.
+        self.code('APPROVAL_REQUIRED', lambda: self.run_control('open', '--app', 'com.example.other', '--session', opened['session']))
+        self.code('INVALID_OPTIONS', lambda: self.run_control('open', '--app', APP, '--session', opened['session'], '--minutes', '30'))
+        self.code('SESSION_REQUIRED', lambda: self.run_control('open', '--app', APP, '--session', 'wrong-session'))
+        self.fake.locked = True
+        self.code('FOREGROUND_REQUIRED', lambda: self.run_control('open', '--app', APP, '--session', opened['session']))
+
 if __name__ == '__main__': unittest.main()

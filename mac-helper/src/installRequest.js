@@ -334,7 +334,7 @@ const GUIDANCE = {
   INSTALL_BUILD_UNAVAILABLE: "A ready, signed, unexpired saved build is required. No build or link renewal was started.",
   INSTALL_BUILD_CHANGED: "The saved build changed while preparing the request. Nothing was queued.",
   INSTALL_SCOPE_REQUIRED: "Run from the matching app project or provide its --project/--workspace and --scheme.",
-  INSTALL_DEBUG_BASELINE_REQUIRED: "The latest verified install cannot show a Swift Sim install prompt. Use the saved build’s install link.",
+  INSTALL_DEBUG_BASELINE_REQUIRED: "The latest verified install is a Release build or a Debug build without SwiftSimLive enabled, so it cannot show an in-app install prompt. Use swift-sim deliver-build --build-id <id> or the saved build’s install link (or install a SwiftSimLive-enabled Debug build first).",
   INSTALL_RUNNING_APP_REQUIRED: "Swift Sim could not identify an installed Debug app that can show the prompt. Use the saved build’s install link or open the matching Debug app to retry.",
   INSTALL_ALREADY_RUNNING: "The matching connected app already reports this build. No prompt was requested.",
   INSTALL_ENGINE_UNAVAILABLE: "The Mac live engine is not responding. Check Swift Sim on the Mac or use the saved build's install link. No new install request was queued.",
