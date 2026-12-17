@@ -42,7 +42,7 @@ During a managed Debug build, Swift Sim scopes `-interposable` to the app target
 | UIKit callbacks (verified via `replacement-proof-v3` exact class/selector/ABI evidence) | Macros, unsupported property wrappers, new conformances on installed types |
 | New private/internal helpers, patch-local structs/enums/typealiases, new `.swift` files, imports in the captured SDK context | Public additions, new classes/actors/protocols, global storage |
 | New concrete unnested SwiftUI views with `@State`, `@Binding`, or `@Environment` (`stateful-components-v1`) | Resources, SwiftPM packages, build settings, `Info.plist`, capabilities, entitlements, signing |
-| Up to 32 added `@State` fields per eligible view with pure literal defaults — primitives, optionals, arrays, dictionaries (`added-state-slots-v1`) | Custom/effectful `@State` defaults, backing-storage access, renaming/removing/retyping added `@State` fields (except restoring the full original baseline) |
+| Up to 32 added `@State` fields per eligible view with pure literal defaults — primitives, optionals, arrays, dictionaries (`added-state-slots-v1`) | Custom/effectful `@State` defaults, backing-storage access, renaming, removing, or retyping added `@State` fields (except restoring the full original baseline) |
 
 All changed members in a patch must be covered; any unsupported member rejects the entire patch (never partially applied).
 

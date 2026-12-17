@@ -24,7 +24,7 @@ During QR pairing, your Mac prints a single-use invitation (default 5-minute TTL
 
 When optional Debug hot reload is enabled, source code stays on your Mac; the running Debug app receives compiled code patches directly over your private Tailnet. On-demand Debug screenshots, element snapshots (with text-entry values omitted), and developer-menu reports are pulled only when explicitly requested and are never uploaded automatically.
 
-Optional App Testing uses a separately installed testing runner and a time-limited session approved on your iPhone. During an approved session, your coding agent can inspect the screen and perform supported UI actions. This lane is separate from ordinary builds, hot reload, and notifications.
+Optional App Testing uses a separately installed testing runner and a time-limited session approved on your iPhone. During an approved session, your coding agent can inspect the screen and perform supported UI actions. This lane is separate from ordinary builds, hot reload, and notifications. Releasing the test session can leave the runner open until its iPhone time limit or until you stop it. A subsequent test requires its own approval.
 
 ## Network and Third-Party Services
 

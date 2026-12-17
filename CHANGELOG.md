@@ -4,6 +4,13 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.27 - 2026-12-17
+
+- Reduce Mac helper overhead across build metadata, session state, activity, and live delivery. Speed up live patch preparation and reuse stable compiled input metadata.
+- Improve App Testing session cleanup and runner status. Allow a follow-up request to wait for the active test to end, with separate owner approval for each test.
+- Reduce redundant refreshes and rendering work in the Companion app. These iPhone-side changes are available in source.
+- Simplify CLI help, setup guidance, and the shared coding-agent skill.
+
 ## 0.6.26 - 2026-12-09
 
 - Wait briefly (1.5s) for live-engine and queue locks during automatic and manual compiler-cache retirement so sub-second helper polls do not defer cleanup, and report safe `code` and `reason` details when a cache is deferred.

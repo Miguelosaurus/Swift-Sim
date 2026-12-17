@@ -4,7 +4,7 @@ Install **Swift Sim Companion** on your iPhone through Apple TestFlight or by bu
 
 ## Availability
 
-Swift Sim Companion is distributed through TestFlight public beta when an approved, unexpired build is active:
+As of December 17, 2026, Companion **0.6.15 (23.1)** is available in the public TestFlight beta. The Mac 0.6.27 release keeps the existing Companion connection protocol. The newer iPhone performance changes are available when building Companion from source.
 
 - **Join the public beta:** [https://testflight.apple.com/join/HMUUFYNK](https://testflight.apple.com/join/HMUUFYNK) (check [GitHub Releases](https://github.com/Miguelosaurus/Swift-Sim/releases) for current review/expiration status).
 - **Build from source anytime:** If the public beta is between reviews or expired, open `Companion/SwiftSimCompanion.xcodeproj` in Xcode, select your Apple Development Team and a unique bundle identifier, and run it directly onto your iPhone.
@@ -21,7 +21,7 @@ For background APNs push availability in the public beta vs. self-built Companio
 
 ## Keeping Companion and Mac in sync
 
-Keep your Mac package and Companion on matching releases:
+Update your Mac package through its supported Homebrew updater:
 
 ```sh
 swift-sim update

@@ -104,6 +104,8 @@ swift-sim update
 
 This upgrades the formula, refreshes the helper and pinned live engine, and updates your coding agent integrations. If packaged instructions or the protocol version changed, reload your editor/plugin (Cursor reload window, Claude Code `/reload-plugins`) or start a new agent session.
 
+The 0.6.27 Mac update keeps the existing Companion connection protocol. See [TestFlight availability](TESTFLIGHT.md#availability) for the published iPhone build.
+
 ## Uninstalling
 
 ```sh
