@@ -38,9 +38,11 @@ done
 
 source_helper_output="$(HOME="$HELPER_TEST_ROOT/source-home" node "$SOURCE_HELPER" --help 2>&1 || true)"
 compiled_helper_output="$(HOME="$HELPER_TEST_ROOT/compiled-home" node "$COMPILED_HELPER" --help 2>&1 || true)"
-if [[ "$source_helper_output" != "$compiled_helper_output" ]]; then
+source_helper_normalized="$(printf '%s\n' "$source_helper_output" | sed -E 's/\(node:[0-9]+\)/(node:PID)/g')"
+compiled_helper_normalized="$(printf '%s\n' "$compiled_helper_output" | sed -E 's/\(node:[0-9]+\)/(node:PID)/g')"
+if [[ "$source_helper_normalized" != "$compiled_helper_normalized" ]]; then
   echo "Source/compiled helper entrypoint mismatch for '--help'" >&2
-  diff -u <(printf '%s\n' "$source_helper_output") <(printf '%s\n' "$compiled_helper_output") >&2 || true
+  diff -u <(printf '%s\n' "$source_helper_normalized") <(printf '%s\n' "$compiled_helper_normalized") >&2 || true
   exit 1
 fi
 

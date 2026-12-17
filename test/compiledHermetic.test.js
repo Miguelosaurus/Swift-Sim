@@ -72,7 +72,7 @@ test("compiled runtime works without the source tree", async () => {
   assert.ok(existsSync(join(packageRoot, "plugins", "swift-sim-companion", "skills", "remote-simulator-companion", "SKILL.md")));
 
   assert.equal(run(cli, ["version"]).stdout.trim(), packageJSON.version);
-  assert.match(run(cli, ["help"]).stdout, /Usage:\s+swift-sim setup/);
+  assert.match(run(cli, ["help"]).stdout, /Setup & Connection:\s+swift-sim setup/);
 
   const home = mkdtempSync(join(tmpdir(), "swift-sim-hermetic-home-"));
   const port = await availablePort();
