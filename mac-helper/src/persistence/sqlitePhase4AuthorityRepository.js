@@ -22,6 +22,10 @@ export class SqlitePhase4AuthorityRepository {
   #activateStatement;
   #beginRollbackStatement;
   #rollbackStatement;
+  /** @type {Record<string, unknown> | undefined} */
+  #cachedRawRow;
+  /** @type {ReturnType<typeof parseAuthorityRow> | undefined} */
+  #cachedState;
 
   /** @param {SwiftSimSqliteDatabase} database */
   constructor(database) {
@@ -87,7 +91,14 @@ export class SqlitePhase4AuthorityRepository {
   }
 
   getState() {
-    return parseAuthorityRow(this.#readStatement.get());
+    const row = this.#readStatement.get();
+    if (this.#cachedState && sameRawAuthorityRow(this.#cachedRawRow, row)) {
+      return this.#cachedState;
+    }
+    const parsed = parseAuthorityRow(row);
+    this.#cachedRawRow = /** @type {Record<string, unknown>} */ (row);
+    this.#cachedState = parsed;
+    return parsed;
   }
 
   /**
@@ -394,6 +405,7 @@ function parseAuthorityRow(row) {
     if (evidenceJSON !== canonical || sha256(canonical) !== evidenceHash) {
       throw new Error("Phase-4 preparation evidence does not match its canonical SHA-256 hash.");
     }
+    deepFreezeValue(evidence);
   }
   return Object.freeze({
     storageVersion: 1,
@@ -409,6 +421,41 @@ function parseAuthorityRow(row) {
     finalizedAt,
     updatedAt,
   });
+}
+
+/**
+ * @param {Record<string, unknown> | undefined} previous
+ * @param {unknown} current
+ */
+function sameRawAuthorityRow(previous, current) {
+  if (!previous || !current || typeof current !== "object" || Array.isArray(current)) return false;
+  const row = /** @type {Record<string, unknown>} */ (current);
+  return (
+    previous.storage_version === row.storage_version &&
+    previous.mode === row.mode &&
+    previous.revision === row.revision &&
+    previous.cutover_epoch === row.cutover_epoch &&
+    previous.preparation_id === row.preparation_id &&
+    previous.evidence_hash === row.evidence_hash &&
+    previous.evidence_json === row.evidence_json &&
+    previous.prepared_at === row.prepared_at &&
+    previous.cutover_at === row.cutover_at &&
+    previous.rollback_expires_at === row.rollback_expires_at &&
+    previous.finalized_at === row.finalized_at &&
+    previous.updated_at === row.updated_at
+  );
+}
+
+/** @param {unknown} value */
+function deepFreezeValue(value) {
+  if (!value || typeof value !== "object") return;
+  if (Object.isFrozen(value)) return;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (const item of value) deepFreezeValue(item);
+    return;
+  }
+  for (const child of Object.values(value)) deepFreezeValue(child);
 }
 
 /**

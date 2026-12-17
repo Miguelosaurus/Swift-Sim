@@ -62,14 +62,26 @@ struct AppTestingView: View {
         return "\(request.id):\(selectedMinutes)"
     }
 
+    private func formatDuration(_ minutes: Int) -> String {
+        minutes == 60 ? "1 hour" : "\(minutes) minutes"
+    }
+
+    private func mismatchNotice(actualMinutes: Int?) -> String {
+        let requested = formatDuration(selectedMinutes)
+        if let actualMinutes {
+            return "The testing app is already running with a \(formatDuration(actualMinutes)) limit (not \(requested)). Tap Stop Server in its notification, then tap Allow testing."
+        }
+        return "The testing app is running with a different time limit than \(requested). Tap Stop Server in its notification, then tap Allow testing."
+    }
+
     private var preparationNotice: String? {
         guard !approved, !launching, !requestEnded, busy == nil, request?.canAllow == true,
               message == nil, problem == nil else { return nil }
         switch runnerState {
         case .preparationRequired:
             return "Allowing will briefly open the testing app to start it. If iOS asks to enable UI Automation, enter your iPhone passcode; Swift Sim will reopen to finish approval."
-        case .durationMismatch:
-            return "The testing app is running with a different time limit. Tap Stop Server in its notification, then tap Allow testing."
+        case .durationMismatch(_, let actualMinutes):
+            return mismatchNotice(actualMinutes: actualMinutes)
         case .ready, nil:
             return nil
         }
@@ -423,7 +435,7 @@ struct AppTestingView: View {
                 if let latest = request, latest.expiresAt > approval.expiresAt { approval.expiresAt = latest.expiresAt }
                 sendApproval(approval, afterPreparation: true)
             } else {
-                message = "Testing opened. Your agent will check the connection before using the phone."
+                message = "Testing opened for up to \(formatDuration(handoff.durationMinutes ?? selectedMinutes)). If it was already running, its existing time limit remains active until stopped."
             }
         } else {
             showProblem("Testing couldn't start", message: "Ask your agent to reconnect the testing app.")
@@ -447,7 +459,7 @@ struct AppTestingView: View {
                 if let latest = request, latest.expiresAt > approval.expiresAt { approval.expiresAt = latest.expiresAt }
                 sendApproval(approval, afterPreparation: true)
             } else if handoff.approval == nil {
-                message = "Testing opened. Your agent will check the connection before using the phone."
+                message = "Testing opened for up to \(formatDuration(handoff.durationMinutes ?? selectedMinutes)). If it was already running, its existing time limit remains active until stopped."
             }
         }
         return true
@@ -488,7 +500,7 @@ struct AppTestingView: View {
                 runnerState = .ready(expiresAt: result.expiresAt)
                 request = result
                 clearHandoff()
-                message = "Approved testing for \(result.name) for \(result.minutes ?? 10) minutes."
+                message = "Approved testing for \(result.name) for \(formatDuration(result.minutes ?? selectedMinutes))."
             } catch ActivityCenter.TestingApprovalError.helperUpdateRequired {
                 approvalToRetry = nil
                 showProblem("Update Swift Sim on your Mac", message: "Run swift-sim update on the paired Mac. Then ask your agent for a new testing request.")
@@ -507,10 +519,10 @@ struct AppTestingView: View {
                 } else {
                     message = "The testing app isn't ready yet. Tap Allow testing to finish any iOS prompts in the testing app."
                 }
-            } catch ActivityCenter.TestingApprovalError.runnerDurationMismatch {
+            } catch ActivityCenter.TestingApprovalError.runnerDurationMismatch(let actualMinutes) {
                 approvalToRetry = nil
-                runnerState = .durationMismatch(expiresAt: request?.expiresAt)
-                message = "The testing app is running with a different time limit. Tap Stop Server in its notification, then tap Allow testing."
+                runnerState = .durationMismatch(expiresAt: request?.expiresAt, actualMinutes: actualMinutes)
+                message = mismatchNotice(actualMinutes: actualMinutes)
             } catch ActivityCenter.TestingApprovalError.authenticationFailed {
                 showProblem("Testing approval requires device authentication", message: "Tap Retry and confirm with Face ID, Touch ID or your device passcode.")
             } catch ActivityCenter.TestingApprovalError.presentationInactive {

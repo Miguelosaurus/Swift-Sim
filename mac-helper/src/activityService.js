@@ -32,12 +32,15 @@ export function createActivityService({ store, provider = createApnsProvider(), 
     if (refreshing) return refreshing;
     refreshing = (async () => {
       const pairing = authority(); const status = providerState();
-      const snapshot = store.snapshot();
+      const snapshot = store.peek ? store.peek() : store.snapshot();
       const builds = listBuilds();
       const liveDeliveries = listLiveDeliveries();
       if (liveDeliveries.some(record => LIVE_PENDING.has(record.state) && LIVE_UNCONFIRMED.has(record.readiness?.code))) wakeLiveReadiness();
       const { entries, observations, presentations } = activitySnapshotEvents({ builds, installations: readInstallPresentations(builds), liveDeliveries, previous: snapshot.observations, knownEvents: snapshot.events, tailscaleNotified, now: now() });
-      await store.sync({ entries, observations, epoch: pairing.epoch, providerGeneration: status.generation, notifyReady: status.configured === true, isCurrent: () => authority().epoch === pairing.epoch });
+      const syncArgs = { entries, observations, epoch: pairing.epoch, providerGeneration: status.generation };
+      if (!store.isSyncNoOp?.(syncArgs)) {
+        await store.sync({ ...syncArgs, notifyReady: status.configured === true, isCurrent: () => authority().epoch === pairing.epoch });
+      }
       deliveryStatuses = presentations; statusEpoch = pairing.epoch; statusAt = now();
       return { pairing, status };
     })().finally(() => { refreshing = null; });
@@ -122,6 +125,7 @@ export function activityBuildView(state) {
         binaryIdentity: build.liveReload?.recovery?.provenance?.binaryIdentity } } },
   }));
 }
+activityBuildView.detachedResult = true;
 
 export function activitySnapshotEvents({ builds = [], liveDeliveries = [], installations = new Map(), previous = {}, knownEvents = [], tailscaleNotified, now = Date.now() } = {}) {
   const entries = []; const observations = {}; const current = [];

@@ -1,30 +1,15 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, cpSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import packageJSON from "../../package.json" with { type: "json" };
-import {
-  classifyLiveChange,
-  classifyLiveChanges,
-  classifyEditSet,
-  ensureLiveEngineInstalled,
-  warmLiveClassifier,
-  inspectLiveReload,
-  inspectInstalledEngineForSetup,
-  startLiveReload,
-} from "../src/liveReload.js";
-import { COMPONENTS, componentReadiness } from "../src/componentCompatibility.js";
-import { deliverChange } from "../src/changeDelivery.js";
-import { deliveryRuntimeHealth } from "../src/helperDeliveryReadiness.js";
-import { liveDeliveryService } from "../src/liveDeliveryService.js";
-import { classifyBuildFailure } from "../src/buildFailure.js";
-import { stageLocalEngineCandidate } from "../src/liveEngineCandidate.js";
-import { configureApnsProvider, disableApnsProvider, apnsConfigurationStatus } from "../src/apnsProvider.js";
-import { createActivityStore } from "../src/activityStore.js";
-import { deviceBuildArtifactDoctorSection } from "../src/commands/deviceBuildArtifactDoctorProjection.js";
+
+const loadLiveReload = () => import("../src/liveReload.js");
+const loadDeliveryService = () => import("../src/liveDeliveryService.js");
+const loadHelperDeliveryReadiness = () => import("../src/helperDeliveryReadiness.js");
 
 const runtimeRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const packageRoot = basename(runtimeRoot) === "dist" ? dirname(runtimeRoot) : runtimeRoot;
@@ -64,7 +49,11 @@ async function main() {
   }
   if (command === "notifications") {
     const [action = "status", ...options] = args;
-    if (action === "status") return console.log(JSON.stringify({ ...apnsConfigurationStatus(), delivery: createActivityStore().notificationDiagnostics() }));
+    const { configureApnsProvider, disableApnsProvider, apnsConfigurationStatus } = await import("../src/apnsProvider.js");
+    if (action === "status") {
+      const { createActivityStore } = await import("../src/activityStore.js");
+      return console.log(JSON.stringify({ ...apnsConfigurationStatus(), delivery: createActivityStore().notificationDiagnostics() }));
+    }
     if (action === "disable") return console.log(JSON.stringify(await disableApnsProvider()));
     if (action !== "configure") throw new Error("Use notifications status, configure, or disable.");
     const { values } = parseArgs({ args: options, options: {
@@ -154,12 +143,14 @@ async function main() {
   if (command === "live-delivery-status") {
     const { values } = parseArgs({ args, options: { request: { type: "string" } } });
     if (!values.request) throw new Error("Pass the queued live request identity with --request.");
+    const { liveDeliveryService } = await loadDeliveryService();
     console.log(JSON.stringify(liveDeliveryService().status(values.request)));
     return;
   }
   if (command === "live-delivery-cancel") {
     const { values } = parseArgs({ args, options: { request: { type: "string" } } });
     if (!values.request) throw new Error("Pass the queued live request identity with --request.");
+    const { liveDeliveryService } = await loadDeliveryService();
     const record = await liveDeliveryService().queue.cancel(values.request);
     console.log(JSON.stringify({ schemaVersion: 1, outcome: "cancelled", requestId: record.requestId }));
     return;
@@ -167,11 +158,13 @@ async function main() {
   if (command === "live-desired-revoke") {
     const { values } = parseArgs({ args, options: { project: { type: "string" }, workspace: { type: "string" }, scheme: { type: "string" } } });
     if ((!values.project && !values.workspace) || !values.scheme) throw new Error("Select the qualified Debug project or workspace and scheme to revoke restoration.");
+    const { liveDeliveryService } = await loadDeliveryService();
     console.log(JSON.stringify(await liveDeliveryService().revokeDesired({ project: values.workspace || values.project, scheme: values.scheme })));
     return;
   }
   if (command === "engine-candidate") {
     const { values } = parseArgs({ args, options: { archive: { type: "string" }, version: { type: "string" }, sha256: { type: "string" }, "source-revision": { type: "string" } } });
+    const { stageLocalEngineCandidate } = await import("../src/liveEngineCandidate.js");
     const result = await stageLocalEngineCandidate({ archivePath: values.archive, version: values.version, sha256: values.sha256, sourceRevision: values["source-revision"] });
     console.log(JSON.stringify({ ...result, installed: false, nextAction: "Run swift-sim setup to activate the explicitly staged local candidate." }));
     return;
@@ -269,6 +262,7 @@ function normalizeURL(value) {
 
 async function liveStatus(args) {
   const { values } = parseArgs({ args, options: liveOptions() });
+  const { inspectLiveReload } = await loadLiveReload();
   console.log(JSON.stringify(await inspectLiveReload({
     project: values.project,
     host: values.host,
@@ -278,6 +272,7 @@ async function liveStatus(args) {
 
 async function liveStart(args) {
   const { values } = parseArgs({ args, options: liveOptions() });
+  const { startLiveReload } = await loadLiveReload();
   const result = await startLiveReload({
     project: values.project,
     host: values.host,
@@ -287,7 +282,7 @@ async function liveStart(args) {
   if (!result.started) process.exitCode = 1;
 }
 
-function classifyChange(args) {
+async function classifyChange(args) {
   const { values } = parseArgs({
     args,
     options: {
@@ -296,6 +291,7 @@ function classifyChange(args) {
       "changes-manifest": { type: "string" },
     },
   });
+  const { classifyEditSet, classifyLiveChange, classifyLiveChanges } = await loadLiveReload();
   if (values["changes-manifest"]) {
     console.log(JSON.stringify(classifyEditSet({
       files: readChangesManifest(values["changes-manifest"]),
@@ -324,6 +320,10 @@ async function deliverChangeCommand(args) {
     install: { type: "string", default: "auto" }, device: { type: "string" },
   }});
   if (!["auto", "link"].includes(values.install)) throw new Error("Choose --install auto or link.");
+  const [{ deliverChange }, { deliveryRuntimeHealth }] = await Promise.all([
+    import("../src/changeDelivery.js"),
+    loadHelperDeliveryReadiness(),
+  ]);
   const files = values["changes-manifest"] ? readChangesManifest(values["changes-manifest"]) : deliveryFiles(values.before || [], values.after || []);
   const result = await deliverChange({
     files, project: values.project || "", workspace: values.workspace || "", host: values.host || "", scheme: values.scheme || "",
@@ -387,6 +387,7 @@ async function runDeliveryDeviceBuild(input, { notifyInstall = false } = {}) {
   const result = spawnSync(process.execPath, [helperEntryPath, ...helperArgs], { encoding: "utf8", env: process.env, maxBuffer: 32 * 1024 * 1024 });
   if (result.status !== 0) {
     const error = new Error(compactError(result) || "The signed Swift Sim build failed.");
+    const { classifyBuildFailure } = await import("../src/buildFailure.js");
     error.code = classifyBuildFailure(error);
     throw error;
   }
@@ -445,6 +446,7 @@ async function setup(args) {
   if (!values["skip-plugin"] && !values["skip-agents"]) {
     actions.push(...installAgentIntegrations());
   }
+  const { ensureLiveEngineInstalled, warmLiveClassifier } = await loadLiveReload();
   try { actions.push(await ensureLiveEngineInstalled()); }
   catch (error) { actions.push({ id: "live-engine", label: "Live patch engine", state: "needs-attention",
     code: error.code || "ENGINE_SETUP_FAILED", detail: "The matching hot-reload engine could not be installed. Existing engine files were preserved. Resolve this item before using remote hot reload." }); }
@@ -529,17 +531,34 @@ async function update() {
 }
 
 async function buildDoctorReport({ includeStorage = false } = {}) {
-  const xcode = runCapture("xcodebuild", ["-version"], { allowFailure: true });
-  const identities = runCapture("security", ["find-identity", "-v", "-p", "codesigning"], { allowFailure: true });
-  const helper = await helperHealth();
-  const setup = runHelperJSON(["setup-status"]);
-  const artifactAudit = includeStorage
-    ? runHelperJSON(["device-build-artifact-audit"])
-    : null;
   const codex = findCodexCommand();
-  const pluginList = codex ? runCapture(codex, ["plugin", "list"], { allowFailure: true }) : emptyResult();
   const claude = findClaudeCommand();
-  const claudePluginList = claude ? runCapture(claude, ["plugin", "list", "--json"], { allowFailure: true }) : emptyResult();
+  const liveReloadModule = loadLiveReload();
+  const [
+    { inspectInstalledEngineForSetup },
+    liveReload,
+    { componentReadiness },
+    storageProjection,
+    xcode,
+    identities,
+    helper,
+    setup,
+    artifactAudit,
+    pluginList,
+    claudePluginList,
+  ] = await Promise.all([
+    liveReloadModule,
+    liveReloadModule.then(({ inspectLiveReload }) => inspectLiveReload()),
+    import("../src/componentCompatibility.js"),
+    includeStorage ? import("../src/commands/deviceBuildArtifactDoctorProjection.js") : Promise.resolve(null),
+    runCaptureAsync("xcodebuild", ["-version"], { allowFailure: true }),
+    runCaptureAsync("security", ["find-identity", "-v", "-p", "codesigning"], { allowFailure: true }),
+    helperHealth(),
+    runHelperJSONAsync(["setup-status"]),
+    includeStorage ? runHelperJSONAsync(["device-build-artifact-audit"]) : Promise.resolve(null),
+    codex ? runCaptureAsync(codex, ["plugin", "list"], { allowFailure: true }) : Promise.resolve(emptyResult()),
+    claude ? runCaptureAsync(claude, ["plugin", "list", "--json"], { allowFailure: true }) : Promise.resolve(emptyResult()),
+  ]);
   const signingIdentityCount = Number(identities.stdout.match(/(\d+) valid identities found/)?.[1] || 0);
   const codexVersion = codexPluginVersion(pluginList.stdout);
   const codexReady = pluginList.status === 0
@@ -579,7 +598,6 @@ async function buildDoctorReport({ includeStorage = false } = {}) {
   const readyAgentNames = Object.entries(agents).filter(([, value]) => value.ready).map(([name]) => displayAgentName(name));
   const agentIntegrationsReady = readyAgentNames.length > 0;
   const xcodeReady = xcode.status === 0;
-  const liveReload = await inspectLiveReload();
   const components = componentReadiness({ engineManifest: inspectInstalledEngineForSetup(), helperHealth: helper,
     agentReady: agentIntegrationsReady, privateRouteReady: Boolean(liveReload.host) });
 
@@ -599,7 +617,7 @@ async function buildDoctorReport({ includeStorage = false } = {}) {
       agents,
       codexPlugin: check(codexReady, codexReady ? "Codex plugin is installed and enabled" : "Codex plugin is not installed"),
     },
-    ...(includeStorage ? { storage: deviceBuildArtifactDoctorSection(artifactAudit) } : {}),
+    ...(includeStorage ? { storage: storageProjection.deviceBuildArtifactDoctorSection(artifactAudit) } : {}),
     remoteHotReload: {
       optional: true,
       readinessScope: "prerequisites",
@@ -946,6 +964,7 @@ function agentCheck(detected, ready, detail) {
 }
 
 async function helperHealth() {
+  const { deliveryRuntimeHealth } = await loadHelperDeliveryReadiness();
   return deliveryRuntimeHealth();
 }
 
@@ -965,6 +984,52 @@ function runHelperJSON(args) {
   } catch {
     return null;
   }
+}
+
+async function runHelperJSONAsync(args) {
+  const result = await runCaptureAsync(process.execPath, [helperPath, ...args], { allowFailure: true });
+  if (result.status !== 0) return null;
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    return null;
+  }
+}
+
+function runCaptureAsync(command, args, { allowFailure = false } = {}) {
+  const maxBytes = 4 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+    const stdout = [];
+    const stderr = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let overflowed = false;
+    child.stdout?.on("data", (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes <= maxBytes) stdout.push(chunk);
+      else { overflowed = true; child.kill("SIGTERM"); }
+    });
+    child.stderr?.on("data", (chunk) => {
+      errBytes += chunk.length;
+      if (errBytes <= maxBytes) stderr.push(chunk);
+      else { overflowed = true; child.kill("SIGTERM"); }
+    });
+    const finish = (status) => {
+      const normalized = {
+        status: overflowed ? 1 : (status ?? 1),
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      };
+      if (!allowFailure && normalized.status !== 0) {
+        reject(new Error(compactError(normalized) || `${command} failed.`));
+      } else {
+        resolve(normalized);
+      }
+    };
+    child.on("error", () => finish(1));
+    child.on("close", (code) => finish(code));
+  });
 }
 
 function runHelper(args, { inherit = false } = {}) {
@@ -1008,8 +1073,16 @@ function findCodexCommand() {
 }
 
 function findCommand(name) {
-  const result = spawnSync("/usr/bin/which", [name], { encoding: "utf8" });
-  return result.status === 0 ? result.stdout.trim() : "";
+  if (!name || name.includes("/")) return "";
+  for (const dir of String(process.env.PATH || "").split(":")) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return "";
 }
 
 function compactError(result) {

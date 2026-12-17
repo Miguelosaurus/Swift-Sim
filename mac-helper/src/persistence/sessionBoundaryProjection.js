@@ -13,6 +13,7 @@ const DURABLE_FIELDS = Object.freeze([
   "simulatorUDID",
   "createdAt",
 ]);
+const DURABLE_FIELD_SET = new Set(DURABLE_FIELDS);
 
 /** @param {unknown} value @returns {DurableSessionRecord} */
 export function projectDurableSession(value) {
@@ -30,9 +31,8 @@ export function projectDurableSession(value) {
 /** @param {unknown} value @returns {DurableSessionRecord} */
 export function parseDurableSession(value) {
   const record = sessionLikeRecord(value);
-  const keys = Object.keys(record).sort();
-  const expected = [...DURABLE_FIELDS].sort();
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
+  const keys = Object.keys(record);
+  if (keys.length !== DURABLE_FIELDS.length || keys.some((key) => !DURABLE_FIELD_SET.has(key))) {
     throw new Error("Durable session record contains fields outside the frozen boundary.");
   }
   return projectDurableSession(record);

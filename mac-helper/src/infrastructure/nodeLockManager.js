@@ -37,6 +37,7 @@ import { SystemIdGenerator } from "./systemIdGenerator.js";
 
 const LOCK_DIRECTORY_MODE = 0o700;
 const RETRY_DELAY_MS = 25;
+const SYNC_WAIT_WORD = new Int32Array(new SharedArrayBuffer(4));
 const OWNER_WRITE_OPTIONS = Object.freeze({
   mode: 0o600,
   createParentMode: LOCK_DIRECTORY_MODE,
@@ -90,7 +91,7 @@ export class NodeLockManager {
       const lease = this.tryAcquire(normalized);
       if (lease) return lease;
       if (this.clock.now().getTime() >= deadline) throw lockBusyError(normalized.path);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_DELAY_MS);
+      Atomics.wait(SYNC_WAIT_WORD, 0, 0, RETRY_DELAY_MS);
     }
   }
 
@@ -326,7 +327,7 @@ export class NodeLockManager {
         this.currentProcessStartToken = value;
         return value;
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      Atomics.wait(SYNC_WAIT_WORD, 0, 0, 10);
     }
     throw new Error("Unable to establish lock ownership.");
   }

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { machoUUID, normalizedLiveBinaryIdentity, liveBinaryMatches } from "../mac-helper/src/liveBinaryIdentity.js";
+import { closeSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { machoUUID, machoUUIDFromReader, normalizedLiveBinaryIdentity, liveBinaryMatches } from "../mac-helper/src/liveBinaryIdentity.js";
 
 const first = "01234567-89ab-cdef-0123-456789abcdef";
 const second = "fedcba98-7654-3210-fedc-ba9876543210";
@@ -68,4 +71,51 @@ test("app and both binary identities must all match; UUID casing is normalized",
   assert.deepEqual(normalizedLiveBinaryIdentity({ ...identity, executable_uuid: first.toUpperCase() }), identity);
   assert.equal(liveBinaryMatches(identity, { ...identity, debug_dylib_uuid: "filename-is-not-a-uuid" }), false);
   assert.equal(liveBinaryMatches(identity, null), false);
+});
+
+test("machoUUIDFromReader matches machoUUID via bounded header reads and fails closed on bad inputs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ss-macho-file-"));
+  const readFileUUID = (path) => {
+    const fd = openSync(path, "r");
+    let totalRead = 0;
+    try {
+      const uuid = machoUUIDFromReader(fstatSync(fd).size, (position, length) => {
+        const buffer = Buffer.allocUnsafe(length);
+        let offset = 0;
+        while (offset < length) {
+          const n = readSync(fd, buffer, offset, length - offset, position + offset);
+          if (n <= 0) return buffer.subarray(0, offset);
+          offset += n; totalRead += n;
+        }
+        return buffer;
+      });
+      return { uuid, totalRead };
+    } finally { closeSync(fd); }
+  };
+  try {
+    const intel = thin(second, 0x01000007);
+    const largeThin = Buffer.concat([thin(first), Buffer.alloc(1024 * 1024)]);
+    const validCases = [
+      ["thin", largeThin],
+      ["fat", universal([intel, thin(second)])],
+      ["fat64", universal([intel, thin(first)], true)],
+    ];
+    for (const [name, bytes] of validCases) {
+      const path = join(dir, name);
+      writeFileSync(path, bytes);
+      const { uuid, totalRead } = readFileUUID(path);
+      assert.equal(uuid, machoUUID(bytes));
+      if (name === "thin") assert.ok(totalRead <= 256, `expected header-only read, got ${totalRead} bytes`);
+    }
+    const overflowing = thin(); overflowing.writeUInt32LE(100, 20);
+    const fatBad = universal([thin()]); fatBad.writeUInt32BE(0xffffffff, 16);
+    for (const [index, bytes] of [Buffer.alloc(0), thin().subarray(0, 55), overflowing, fatBad, universal([thin(), thin(second)])].entries()) {
+      const path = join(dir, `bad-${index}`);
+      writeFileSync(path, bytes);
+      assert.throws(() => readFileUUID(path), { code: "LIVE_BINARY_PROVENANCE_REQUIRED" });
+    }
+    assert.throws(() => machoUUIDFromReader(100, () => Buffer.alloc(0)), { code: "LIVE_BINARY_PROVENANCE_REQUIRED" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

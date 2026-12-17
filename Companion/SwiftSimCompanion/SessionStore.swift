@@ -26,6 +26,18 @@ final class SessionStore: ObservableObject {
     private var openingTestingNotification: AppTestingPushTarget?
     private var testingTapSubscription: AnyCancellable?
     private var testingPresentationPending = false
+    private let jsonDecoder = JSONDecoder()
+    private let jsonEncoder = JSONEncoder()
+    private var lastSyncedAppsSignature: (macID: String, selector: String?, revision: UInt64, data: Data)?
+    private let transportSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        config.networkServiceType = .responsiveData
+        config.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: config)
+    }()
 
     func presentPendingTestingRequest() {
         guard testingPresentationPending else { return }
@@ -227,7 +239,7 @@ final class SessionStore: ObservableObject {
                 return false
             }
 
-            let decoded = try JSONDecoder().decode(PairingStatus.self, from: data)
+            let decoded = try jsonDecoder.decode(PairingStatus.self, from: data)
             let verified = candidate.updated(name: decoded.macName)
             let previousPairing = pairedMac
             pairedMac = verified
@@ -269,7 +281,7 @@ final class SessionStore: ObservableObject {
         request.timeoutInterval = 10
         request.setValue("Bearer \(invite.invite)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(PairingClaimRequest(clientNonce: UUID().uuidString))
+        request.httpBody = try jsonEncoder.encode(PairingClaimRequest(clientNonce: UUID().uuidString))
 
         for attempt in 0..<2 {
             do {
@@ -287,7 +299,7 @@ final class SessionStore: ObservableObject {
                     }
                 }
 
-                let claim = try JSONDecoder().decode(PairingClaim.self, from: data)
+                let claim = try jsonDecoder.decode(PairingClaim.self, from: data)
                 guard !claim.token.isEmpty,
                       invite.installationID.isEmpty || claim.installationID == invite.installationID else {
                     throw PairingFlowError.rejected
@@ -425,7 +437,7 @@ final class SessionStore: ObservableObject {
                 return
             }
             var displayName = "Simulator"
-            if let status = try? JSONDecoder().decode(SessionStatus.self, from: data) {
+            if let status = try? jsonDecoder.decode(SessionStatus.self, from: data) {
                 let name = status.scheme.isEmpty ? nil : status.scheme
                 displayName = name ?? displayName
                 activeTransport = status.stream
@@ -463,7 +475,7 @@ final class SessionStore: ObservableObject {
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
             ) else { return }
-            let decoded = try JSONDecoder().decode(SessionLogs.self, from: data)
+            let decoded = try jsonDecoder.decode(SessionLogs.self, from: data)
             logs = decoded.logs
         } catch {
             guard Self.simulatorResponseIsCurrent(
@@ -528,7 +540,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func decodeServerError(_ data: Data) -> String? {
-        guard let decoded = try? JSONDecoder().decode(ServerError.self, from: data) else { return nil }
+        guard let decoded = try? jsonDecoder.decode(ServerError.self, from: data) else { return nil }
         return decoded.error
     }
 
@@ -543,7 +555,7 @@ final class SessionStore: ObservableObject {
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
             ) else { return }
-            let decoded = try JSONDecoder().decode(DeviceBuildLogs.self, from: data)
+            let decoded = try jsonDecoder.decode(DeviceBuildLogs.self, from: data)
             deviceBuildLogs = decoded.logs
         } catch {
             guard Self.deviceBuildResponseIsCurrent(
@@ -634,7 +646,7 @@ final class SessionStore: ObservableObject {
         request.setValue("1", forHTTPHeaderField: "X-Swift-Sim-Companion-Install")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(DeviceBuildStatus.self, from: data),
+              let decoded = try? jsonDecoder.decode(DeviceBuildStatus.self, from: data),
               Self.deviceBuildResponseIsCurrent(
                 current: currentDeviceBuild,
                 expected: build,
@@ -743,7 +755,7 @@ final class SessionStore: ObservableObject {
                     lastError = SessionStoreRequestError.unexpectedResponse
                     continue
                 }
-                return try JSONDecoder().decode(DeviceBuildStatus.self, from: data)
+                return try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -793,7 +805,7 @@ final class SessionStore: ObservableObject {
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
             ) else { return }
-            let decoded = try JSONDecoder().decode(DeviceBuildStatus.self, from: data)
+            let decoded = try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
             guard let link = decoded.links?.customScheme,
                   let url = URL(string: link),
                   let renewedSession = DeviceBuildSession(url: url) else {
@@ -862,7 +874,7 @@ final class SessionStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         let idempotencyKey = currentSourceBuildRequestKeys[app.id] ?? UUID().uuidString
         currentSourceBuildRequestKeys[app.id] = idempotencyKey
-        request.httpBody = try? JSONEncoder().encode([
+        request.httpBody = try? jsonEncoder.encode([
             "idempotencyKey": idempotencyKey,
         ])
 
@@ -881,7 +893,7 @@ final class SessionStore: ObservableObject {
                 return
             }
 
-            let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: data)
+            let status = try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
             guard let session = Self.pairedDeviceBuildSession(from: status, mac: mac) else {
                 buildCurrentSourceMessage = "The Mac started the build, but Swift Sim couldn't open its progress."
                 return
@@ -929,7 +941,7 @@ final class SessionStore: ObservableObject {
         guard let session = currentSession else { return }
         var request = URLRequest(url: session.controlURL(control))
         request.httpMethod = "POST"
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await transportSession.data(for: request)
         await refresh()
     }
 
@@ -938,7 +950,7 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: session.typeURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode(["text": text])
+        request.httpBody = try? jsonEncoder.encode(["text": text])
         enqueueKeyboardRequest(request)
     }
 
@@ -947,15 +959,16 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: session.keyURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode(["key": key])
+        request.httpBody = try? jsonEncoder.encode(["key": key])
         enqueueKeyboardRequest(request)
     }
 
     private func enqueueKeyboardRequest(_ request: URLRequest) {
         let previous = keyboardTail
+        let session = transportSession
         keyboardTail = Task {
             await previous?.value
-            _ = try? await URLSession.shared.data(for: request)
+            _ = try? await session.data(for: request)
         }
     }
 
@@ -964,11 +977,11 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: session.tapURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode([
+        request.httpBody = try? jsonEncoder.encode([
             "x": min(max(x, 0), 1),
             "y": min(max(y, 0), 1),
         ])
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await transportSession.data(for: request)
     }
 
     func sendGesture(_ event: SimulatorGestureEvent) async {
@@ -976,8 +989,8 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: session.gestureURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode(event)
-        _ = try? await URLSession.shared.data(for: request)
+        request.httpBody = try? jsonEncoder.encode(event)
+        _ = try? await transportSession.data(for: request)
     }
 
     func sendMultiTouch(_ event: SimulatorMultiTouchEvent) async {
@@ -985,20 +998,20 @@ final class SessionStore: ObservableObject {
         var request = URLRequest(url: session.multiTouchURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode(event)
-        _ = try? await URLSession.shared.data(for: request)
+        request.httpBody = try? jsonEncoder.encode(event)
+        _ = try? await transportSession.data(for: request)
     }
 
     func refreshHelperStatus() async {
         guard let mac = pairedMac else {
-            helperStatus = .notPaired
+            if helperStatus != .notPaired { helperStatus = .notPaired }
             return
         }
         let revision = pairingRevision
 
-        helperStatus = .checking
+        if helperStatus != .checking { helperStatus = .checking }
         do {
-            let (data, response) = try await URLSession.shared.data(from: mac.statusURL)
+            let (data, response) = try await transportSession.data(from: mac.statusURL)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard Self.pairingResponseIsCurrent(
                 current: pairedMac,
@@ -1007,14 +1020,18 @@ final class SessionStore: ObservableObject {
                 expectedRevision: revision
             ) else { return }
             guard statusCode == 200 else {
-                helperStatus = statusCode == 401 ? .pairingExpired : .offline
+                let nextStatus: HelperConnectionStatus = statusCode == 401 ? .pairingExpired : .offline
+                if helperStatus != nextStatus { helperStatus = nextStatus }
                 return
             }
-            let decoded = try JSONDecoder().decode(PairingStatus.self, from: data)
-            pairedMac = mac.updated(name: decoded.macName)
-            _ = savePairedMac()
-            helperStatus = .online
-            await syncManagedAppsFromMac(expectedMac: mac, pairingRevision: revision)
+            let decoded = try jsonDecoder.decode(PairingStatus.self, from: data)
+            let updatedMac = mac.updated(name: decoded.macName)
+            if updatedMac != mac {
+                pairedMac = updatedMac
+                _ = savePairedMac()
+            }
+            if helperStatus != .online { helperStatus = .online }
+            await syncManagedAppsFromMac(expectedMac: updatedMac, pairingRevision: revision)
         } catch {
             guard Self.pairingResponseIsCurrent(
                 current: pairedMac,
@@ -1022,7 +1039,7 @@ final class SessionStore: ObservableObject {
                 currentRevision: pairingRevision,
                 expectedRevision: revision
             ) else { return }
-            helperStatus = .offline
+            if helperStatus != .offline { helperStatus = .offline }
         }
     }
 
@@ -1144,7 +1161,7 @@ final class SessionStore: ObservableObject {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             if statusCode == 200 {
                 if let mac = expectedMac,
-                   let decoded = try? JSONDecoder().decode(PairingStatus.self, from: data) {
+                   let decoded = try? jsonDecoder.decode(PairingStatus.self, from: data) {
                     pairedMac = mac.updated(name: decoded.macName)
                     savePairedMac()
                 }
@@ -1392,7 +1409,7 @@ final class SessionStore: ObservableObject {
 
     private func loadRecentSessions() {
         guard let data = UserDefaults.standard.data(forKey: recentSessionsKey),
-              let decoded = try? JSONDecoder().decode([RecentSession].self, from: data) else {
+              let decoded = try? jsonDecoder.decode([RecentSession].self, from: data) else {
             recentSessions = []
             return
         }
@@ -1408,19 +1425,19 @@ final class SessionStore: ObservableObject {
     }
 
     private func saveRecentSessions() {
-        guard let data = try? JSONEncoder().encode(recentSessions) else { return }
+        guard let data = try? jsonEncoder.encode(recentSessions) else { return }
         UserDefaults.standard.set(data, forKey: recentSessionsKey)
     }
 
     private func loadManagedApps() {
         if let data = UserDefaults.standard.data(forKey: managedAppsKey),
-           let decoded = try? JSONDecoder().decode([ManagedApp].self, from: data) {
+           let decoded = try? jsonDecoder.decode([ManagedApp].self, from: data) {
             managedApps = decoded.sorted { $0.lastOpened > $1.lastOpened }
             return
         }
 
         guard let legacyData = UserDefaults.standard.data(forKey: recentDeviceBuildsKey),
-              let legacyBuilds = try? JSONDecoder().decode([RecentDeviceBuild].self, from: legacyData) else {
+              let legacyBuilds = try? jsonDecoder.decode([RecentDeviceBuild].self, from: legacyData) else {
             managedApps = []
             return
         }
@@ -1492,7 +1509,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func saveManagedApps() {
-        guard let data = try? JSONEncoder().encode(managedApps) else { return }
+        guard let data = try? jsonEncoder.encode(managedApps) else { return }
         UserDefaults.standard.set(data, forKey: managedAppsKey)
     }
 
@@ -1504,7 +1521,7 @@ final class SessionStore: ObservableObject {
             var request = URLRequest(url: mac.appsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             request.setValue(mac.inventoryDeviceSelector, forHTTPHeaderField: "X-Swift-Sim-Inventory-Device")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await transportSession.data(for: request)
             guard !Task.isCancelled, managedAppMutationsInFlight.isEmpty, Self.pairingResponseIsCurrent(
                 current: pairedMac,
                 expected: mac,
@@ -1512,15 +1529,28 @@ final class SessionStore: ObservableObject {
                 expectedRevision: pairingSnapshot
             ), managedAppsRevision == syncRevision else { return }
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
-            let remote = try JSONDecoder().decode(RemoteAppList.self, from: data)
+            if let last = lastSyncedAppsSignature,
+               last.macID == mac.id,
+               last.selector == mac.inventoryDeviceSelector,
+               last.revision == syncRevision,
+               last.data == data {
+                return
+            }
+            let remote = try jsonDecoder.decode(RemoteAppList.self, from: data)
             let previousApps = managedApps
+            let previousBuildsByAppID = Dictionary(
+                previousApps.map { app in
+                    (app.id, Dictionary(app.builds.map { ($0.id, $0.lastOpened) }, uniquingKeysWith: { first, _ in first }))
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
             let remoteIDs = Set(remote.apps.map(\.id))
-            let existingRemoteIDs = Set(managedApps
+            let existingRemoteIDs = Set(previousApps
                 .filter { $0.ownerPairingID == mac.id }
                 .map(\.id))
             invalidateManagedAppOperations(existingRemoteIDs.union(remoteIDs))
-            managedAppsRevision &+= 1
-            managedApps.removeAll { app in
+            var nextApps = previousApps
+            nextApps.removeAll { app in
                 Self.managedAppShouldBeRemovedDuringSync(
                     appID: app.id,
                     ownerPairingID: app.ownerPairingID,
@@ -1529,9 +1559,10 @@ final class SessionStore: ObservableObject {
                 )
             }
             for app in remote.apps {
+                let previousBuildOpened = previousBuildsByAppID[app.id]
                 let builds = app.builds.compactMap { status -> ManagedBuild? in
                     guard let session = Self.pairedDeviceBuildSession(from: status, mac: mac) else { return nil }
-                    let lastOpened = previousApps.first { $0.id == app.id }?.builds.first { $0.id == status.id }?.lastOpened
+                    let lastOpened = previousBuildOpened?[status.id]
                     return ManagedBuild(session: session, status: status, lastOpened: lastOpened ?? Self.parseDate(status.createdAt))
                 }
                 guard let latest = builds.first else { continue }
@@ -1544,8 +1575,8 @@ final class SessionStore: ObservableObject {
                 managed.builds = builds.sorted { $0.createdAt > $1.createdAt }
                 managed.archivedAt = Self.parseDate(app.archivedAt)
                 managed.lastOpened = managed.builds.first?.lastOpened ?? Date()
-                if let index = managedApps.firstIndex(where: { $0.id == managed.id }) {
-                    let existing = managedApps[index]
+                if let index = nextApps.firstIndex(where: { $0.id == managed.id }) {
+                    let existing = nextApps[index]
                     let remoteBuildIDs = Set(managed.builds.map(\.id))
                     let preservedForeignBuilds = existing.builds.filter { build in
                         Self.managedBuildShouldBePreservedDuringSync(
@@ -1570,12 +1601,17 @@ final class SessionStore: ObservableObject {
                         managed.ownerPairingID = nil
                         managed.archivedAt = existing.archivedAt
                     }
-                    managedApps[index] = managed
+                    nextApps[index] = managed
                 } else {
-                    managedApps.append(managed)
+                    nextApps.append(managed)
                 }
             }
-            if managedApps != previousApps { sortAndSaveManagedApps() }
+            if nextApps != previousApps {
+                managedAppsRevision &+= 1
+                managedApps = nextApps
+                sortAndSaveManagedApps()
+            }
+            lastSyncedAppsSignature = (mac.id, mac.inventoryDeviceSelector, managedAppsRevision, data)
         } catch {
             // Link-ingested history remains available when optional Mac sync is offline.
         }
@@ -1601,7 +1637,7 @@ final class SessionStore: ObservableObject {
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try? JSONEncoder().encode(["archived": archived])
+        request.httpBody = try? jsonEncoder.encode(["archived": archived])
         guard let (_, response) = try? await URLSession.shared.data(for: request),
               Self.pairingResponseIsCurrent(
                 current: pairedMac,
@@ -1750,7 +1786,7 @@ final class SessionStore: ObservableObject {
 
     private func loadPairedMac() {
         guard let data = UserDefaults.standard.data(forKey: pairedMacKey),
-              let decoded = try? JSONDecoder().decode(PairedMac.self, from: data) else {
+              let decoded = try? jsonDecoder.decode(PairedMac.self, from: data) else {
             pairedMac = nil
             helperStatus = .notPaired
             return
@@ -1762,7 +1798,7 @@ final class SessionStore: ObservableObject {
     @discardableResult
     private func savePairedMac() -> Bool {
         guard let pairedMac,
-              let data = try? JSONEncoder().encode(pairedMac) else { return false }
+              let data = try? jsonEncoder.encode(pairedMac) else { return false }
         UserDefaults.standard.set(data, forKey: pairedMacKey)
         return UserDefaults.standard.data(forKey: pairedMacKey) == data
     }
@@ -2550,7 +2586,7 @@ struct DeviceBuildStatus: Decodable, Equatable {
             preserveData: preserveData,
             installation: DeviceBuildInstallation(
                 state: ["verified", "launch-confirmed"].contains(installation?.state ?? "") ? installation!.state : "requested",
-                requestedAt: ISO8601DateFormatter().string(from: Date()),
+                requestedAt: SwiftSimISO8601.string(from: Date()),
                 verifiedAt: installation?.verifiedAt ?? "",
                 devices: installation?.devices ?? [],
                 source: installation?.source,
@@ -2565,9 +2601,9 @@ struct DeviceBuildStatus: Decodable, Equatable {
 
     init(cached build: ManagedBuild) {
         id = build.id
-        createdAt = ISO8601DateFormatter().string(from: build.createdAt)
+        createdAt = SwiftSimISO8601.string(from: build.createdAt)
         updatedAt = createdAt
-        expiresAt = build.expiresAt.map { ISO8601DateFormatter().string(from: $0) } ?? ""
+        expiresAt = build.expiresAt.map(SwiftSimISO8601.string(from:)) ?? ""
         state = build.state
         configuration = build.configuration
         liveReload = nil
@@ -2586,13 +2622,13 @@ struct DeviceBuildStatus: Decodable, Equatable {
         preserveData = true
         installation = DeviceBuildInstallation(
             state: build.installationState,
-            requestedAt: build.installRequestedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
-            verifiedAt: build.verifiedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+            requestedAt: build.installRequestedAt.map(SwiftSimISO8601.string(from:)) ?? "",
+            verifiedAt: build.verifiedAt.map(SwiftSimISO8601.string(from:)) ?? "",
             devices: build.verifiedDevices,
             source: build.installationSource,
-            updatedAt: build.installationUpdatedAt.map { ISO8601DateFormatter().string(from: $0) },
-            launchConfirmedAt: build.launchConfirmedAt.map { ISO8601DateFormatter().string(from: $0) },
-            lastSeenAt: build.lastSeenAt.map { ISO8601DateFormatter().string(from: $0) }
+            updatedAt: build.installationUpdatedAt.map(SwiftSimISO8601.string(from:)),
+            launchConfirmedAt: build.launchConfirmedAt.map(SwiftSimISO8601.string(from:)),
+            lastSeenAt: build.lastSeenAt.map(SwiftSimISO8601.string(from:))
         )
         links = nil
     }
@@ -2947,10 +2983,18 @@ private extension URL {
 }
 
 enum SwiftSimISO8601 {
+    private static let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     static func date(from value: String?) -> Date? {
         guard let value, !value.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        if value.contains(".") {
+            return (try? fractionalStyle.parse(value)) ?? (try? standardStyle.parse(value))
+        }
+        return (try? standardStyle.parse(value)) ?? (try? fractionalStyle.parse(value))
+    }
+
+    static func string(from date: Date) -> String {
+        standardStyle.format(date)
     }
 }

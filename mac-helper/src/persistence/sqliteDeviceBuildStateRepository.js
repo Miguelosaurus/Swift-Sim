@@ -90,24 +90,25 @@ export class SqliteDeviceBuildStateRepository {
 
   /** @returns {DeviceBuildStateSnapshot} */
   read() {
-    return normalizeDeviceBuildStateSnapshot({
-      builds: this.#readBuildsStatement.all().map(mapBuildRow),
-      apps: this.#readAppsStatement
-        .all()
-        .map((row) => mapJSONRow(row, normalizeAppState, "device app state")),
-      artifactCleanupJobs: this.#readArtifactCleanupJobsStatement
-        .all()
-        .map((row) => mapJSONRow(row, normalizeArtifactCleanupJob, "artifact cleanup job")),
-      deliveryReferenceCleanupJobs: this.#readDeliveryCleanupJobsStatement
-        .all()
-        .map((row) => mapJSONRow(row, normalizeDeliveryCleanupJob, "delivery cleanup job")),
-    });
+    return normalizeDeviceBuildStateSnapshot(
+      {
+        builds: this.#readBuildsStatement.all().map(parseRawBuildRow),
+        apps: this.#readAppsStatement.all().map((row) => parseRawJSONRow(row, "device app state")),
+        artifactCleanupJobs: this.#readArtifactCleanupJobsStatement
+          .all()
+          .map((row) => parseRawJSONRow(row, "artifact cleanup job")),
+        deliveryReferenceCleanupJobs: this.#readDeliveryCleanupJobsStatement
+          .all()
+          .map((row) => parseRawJSONRow(row, "delivery cleanup job")),
+      },
+      { clone: false },
+    );
   }
 
   /** @param {string} id @returns {DeviceBuildRecord | null} */
   getBuild(id) {
     const row = this.#getBuildStatement.get(requireNonEmptyString(id, "Device build id"));
-    return row ? mapBuildRow(row) : null;
+    return row ? normalizeDeviceBuildRecord(parseRawBuildRow(row), { clone: false }) : null;
   }
 
   /** @param {DeviceBuildStateSnapshot} snapshot */
@@ -131,8 +132,12 @@ export class SqliteDeviceBuildStateRepository {
   }
 }
 
-/** @param {DeviceBuildStateSnapshot} value @returns {DeviceBuildStateSnapshot} */
-export function normalizeDeviceBuildStateSnapshot(value) {
+/**
+ * @param {DeviceBuildStateSnapshot} value
+ * @param {{ clone?: boolean }} [options]
+ * @returns {DeviceBuildStateSnapshot}
+ */
+export function normalizeDeviceBuildStateSnapshot(value, { clone = true } = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Device build state snapshot must be an object.");
   }
@@ -146,13 +151,15 @@ export function normalizeDeviceBuildStateSnapshot(value) {
     throw new Error("Device build snapshot delivery cleanup jobs must be an array.");
   }
 
-  const builds = value.builds.map(normalizeBuild).sort(compareBuilds);
-  const apps = value.apps.map(normalizeAppState).sort(compareIDs);
+  const builds = value.builds
+    .map((item) => normalizeDeviceBuildRecord(item, { clone }))
+    .sort(compareBuilds);
+  const apps = value.apps.map((item) => normalizeAppState(item, clone)).sort(compareIDs);
   const artifactCleanupJobs = value.artifactCleanupJobs
-    .map(normalizeArtifactCleanupJob)
+    .map((item) => normalizeArtifactCleanupJob(item, clone))
     .sort(compareCreatedIDs);
   const deliveryReferenceCleanupJobs = value.deliveryReferenceCleanupJobs
-    .map(normalizeDeliveryCleanupJob)
+    .map((item) => normalizeDeliveryCleanupJob(item, clone))
     .sort(compareCreatedIDs);
 
   assertUnique(builds, (record) => record.id, "device build id");
@@ -163,24 +170,28 @@ export function normalizeDeviceBuildStateSnapshot(value) {
   return { builds, apps, artifactCleanupJobs, deliveryReferenceCleanupJobs };
 }
 
-/** @param {unknown} value @returns {DeviceBuildRecord} */
-function normalizeBuild(value) {
-  const build = cloneRecord(value, "Device build");
+/**
+ * @param {unknown} value
+ * @param {{ clone?: boolean }} [options]
+ * @returns {DeviceBuildRecord}
+ */
+export function normalizeDeviceBuildRecord(value, { clone = true } = {}) {
+  const build = prepareRecord(value, "Device build", clone);
   if (!isDeviceBuildRecord(build)) throw new Error("Device build record is invalid.");
   return /** @type {DeviceBuildRecord} */ (build);
 }
 
-/** @param {unknown} value @returns {DeviceBuildAppStateRecord} */
-function normalizeAppState(value) {
-  const record = cloneRecord(value, "Device app state");
+/** @param {unknown} value @param {boolean} [clone] @returns {DeviceBuildAppStateRecord} */
+function normalizeAppState(value, clone = true) {
+  const record = prepareRecord(value, "Device app state", clone);
   record.id = requireNonEmptyString(record.id, "Device app state id");
   record.archivedAt = requireString(record.archivedAt, "Device app archivedAt");
   return /** @type {DeviceBuildAppStateRecord} */ (record);
 }
 
-/** @param {unknown} value @returns {ArtifactCleanupJobRecord} */
-function normalizeArtifactCleanupJob(value) {
-  const record = cloneRecord(value, "Artifact cleanup job");
+/** @param {unknown} value @param {boolean} [clone] @returns {ArtifactCleanupJobRecord} */
+function normalizeArtifactCleanupJob(value, clone = true) {
+  const record = prepareRecord(value, "Artifact cleanup job", clone);
   record.id = requireNonEmptyString(record.id, "Artifact cleanup job id");
   record.root = requireNonEmptyString(record.root, "Artifact cleanup job root");
   normalizeOptionalString(record, "buildId", "Artifact cleanup job buildId");
@@ -193,9 +204,9 @@ function normalizeArtifactCleanupJob(value) {
   return /** @type {ArtifactCleanupJobRecord} */ (record);
 }
 
-/** @param {unknown} value @returns {DeliveryReferenceCleanupJobRecord} */
-function normalizeDeliveryCleanupJob(value) {
-  const record = cloneRecord(value, "Delivery cleanup job");
+/** @param {unknown} value @param {boolean} [clone] @returns {DeliveryReferenceCleanupJobRecord} */
+function normalizeDeliveryCleanupJob(value, clone = true) {
+  const record = prepareRecord(value, "Delivery cleanup job", clone);
   record.id = requireNonEmptyString(record.id, "Delivery cleanup job id");
   record.generation = requireNonEmptyString(record.generation, "Delivery cleanup job generation");
   record.referenceID = requireNonEmptyString(
@@ -211,30 +222,25 @@ function normalizeDeliveryCleanupJob(value) {
   return /** @type {DeliveryReferenceCleanupJobRecord} */ (record);
 }
 
-/** @param {unknown} row @returns {DeviceBuildRecord} */
-function mapBuildRow(row) {
-  return mapJSONRow(row, normalizeBuild, "device build");
+/** @param {unknown} row */
+function parseRawBuildRow(row) {
+  return parseRawJSONRow(row, "device build");
 }
 
 /**
- * @template T
  * @param {unknown} row
- * @param {(value: unknown) => T} normalize
  * @param {string} label
- * @returns {T}
  */
-function mapJSONRow(row, normalize, label) {
+function parseRawJSONRow(row, label) {
   const values = rowValues(row, label);
   if (typeof values.record_json !== "string") {
     throw new Error(`SQLite returned an invalid ${label} JSON column.`);
   }
-  let parsed;
   try {
-    parsed = JSON.parse(values.record_json);
+    return JSON.parse(values.record_json);
   } catch {
     throw new Error(`SQLite returned malformed ${label} JSON.`);
   }
-  return normalize(parsed);
 }
 
 /** @param {import("node:sqlite").StatementSync} statement @param {DeviceBuildRecord} build */
@@ -282,12 +288,12 @@ function insertDeliveryCleanupJob(statement, job) {
   );
 }
 
-/** @param {unknown} value @param {string} label */
-function cloneRecord(value, label) {
+/** @param {unknown} value @param {string} label @param {boolean} clone */
+function prepareRecord(value, label, clone) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be an object.`);
   }
-  return /** @type {Record<string, unknown>} */ (structuredClone(value));
+  return /** @type {Record<string, unknown>} */ (clone ? structuredClone(value) : value);
 }
 
 /** @param {Record<string, unknown>} record @param {string} key @param {string} label */

@@ -1,21 +1,40 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validStateNames } from "./liveStatefulOrigins.js";
 import { normalizeReplacementProof, replacementCoverageDigest } from "./replacementProof.js";
 import { NodeAtomicFileStore, ensureDirectoryModeSync } from "./infrastructure/nodeAtomicFileStore.js";
 import { NodeArtifactStore } from "./infrastructure/nodeArtifactStore.js";
+import { NodeCommandRunner } from "./infrastructure/nodeCommandRunner.js";
 
 const SOURCE = fileURLToPath(new URL("../resources/FullCallableGenerator.swift", import.meta.url));
 const INPUT_LIMIT = 8 * 1024 * 1024;
 const OUTPUT_LIMIT = 12 * 1024 * 1024;
 const VERSION = "full-callable-v1";
+const COMPILER_OPT_FLAG = "-O";
+let hostToolchainCache;
+const resourceDigestCache = new Map();
+
+function statStamp(path) {
+  try {
+    const s = lstatSync(path);
+    return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}:${s.mode}:${s.uid}:${s.nlink}`;
+  } catch {
+    return "";
+  }
+}
+
+function hostToolchainEnvKey() {
+  return `${process.env.PATH || ""}\0${process.env.DEVELOPER_DIR || ""}\0${statStamp("/var/db/xcode_select_link")}\0${statStamp("/usr/bin/xcrun")}`;
+}
 
 // Process execution is an explicit infrastructure port; this module neither
 // creates a helper/engine nor loads a generated library.
 export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = SOURCE, files = new NodeAtomicFileStore(), artifacts = new NodeArtifactStore() } = {}) {
   if (typeof runner?.runSync !== "function" || !isAbsolute(cacheRoot || "")) throw new TypeError("An explicit command runner and absolute compiler cache are required.");
+  const canMemoizeHost = runner instanceof NodeCommandRunner;
+  let verifiedBinaryCache;
   function run(executable, args, { input, timeoutMs = 30_000 } = {}) {
     const result = runner.runSync({ executable, args,
       environment: { inherit: ["PATH", "HOME", "TMPDIR", "DEVELOPER_DIR"], overrides: {}, unset: ["SDKROOT"] },
@@ -28,8 +47,19 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
     }
     return result.stdout;
   }
-  function executable() {
-    const source = privateRegularFile(resourcePath, { ownerOnly: false, trustedResource: true, maxBytes: 256 * 1024 });
+  function resolveToolchain() {
+    if (canMemoizeHost && hostToolchainCache) {
+      const envKey = hostToolchainEnvKey();
+      if (hostToolchainCache.envKey === envKey
+        && statStamp(hostToolchainCache.compiler) === hostToolchainCache.compilerStamp
+        && statStamp(hostToolchainCache.hostSDK) === hostToolchainCache.sdkStamp) {
+        try {
+          if (realpathSync(hostToolchainCache.compiler) === hostToolchainCache.compilerRealpath) {
+            return hostToolchainCache;
+          }
+        } catch { /* fall through to fresh probe */ }
+      }
+    }
     const compiler = run("/usr/bin/xcrun", ["--find", "swiftc"]).trim();
     if (!isAbsolute(compiler) || !compiler.endsWith("/bin/swiftc") || /[\r\n\0]/.test(compiler)) throw unsupported();
     const compilerVersion = run(compiler, ["--version"]).trim();
@@ -37,7 +67,54 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
     if (!isAbsolute(hostSDK) || /[\r\n\0]/.test(hostSDK)) throw unsupported();
     const compilerStats = lstatSync(compiler);
     if (!compilerStats.isFile() && !compilerStats.isSymbolicLink()) throw unsupported();
-    const fingerprint = hash(JSON.stringify([VERSION, hash(source), compiler, compilerVersion, hostSDK,
+    const resolved = { compiler, compilerVersion, hostSDK, compilerStats };
+    if (canMemoizeHost) {
+      try {
+        const tools = {};
+        for (const name of ["nm", "swift-demangle", "otool"]) {
+          const found = run("/usr/bin/xcrun", ["--find", name]).trim();
+          if (isAbsolute(found) && !/[\r\n\0]/.test(found)) tools[name] = { path: found, stamp: statStamp(found) };
+        }
+        hostToolchainCache = {
+          ...resolved,
+          tools,
+          envKey: hostToolchainEnvKey(),
+          compilerStamp: statStamp(compiler),
+          compilerRealpath: realpathSync(compiler),
+          sdkStamp: statStamp(hostSDK),
+        };
+      } catch { hostToolchainCache = undefined; }
+    }
+    return resolved;
+  }
+  function runToolchainTool(tool, args, options) {
+    if (canMemoizeHost) {
+      const entry = resolveToolchain().tools?.[tool];
+      if (entry && statStamp(entry.path) === entry.stamp) return run(entry.path, args, options);
+    }
+    return run("/usr/bin/xcrun", [tool, ...args], options);
+  }
+  function executableInfo() {
+    const toolchain = resolveToolchain();
+    if (verifiedBinaryCache) {
+      const { fingerprint, target, binary, receipt, sourceDigest,
+        resourceStamp, cacheRootStamp, targetStamp, binaryStamp, receiptStamp } = verifiedBinaryCache;
+      if (verifiedBinaryCache.compiler === toolchain.compiler
+        && verifiedBinaryCache.compilerVersion === toolchain.compilerVersion
+        && verifiedBinaryCache.hostSDK === toolchain.hostSDK
+        && statStamp(resourcePath) === resourceStamp
+        && statStamp(cacheRoot) === cacheRootStamp
+        && statStamp(target) === targetStamp
+        && statStamp(binary) === binaryStamp
+        && statStamp(receipt) === receiptStamp) {
+        return { binary, sourceDigest, fingerprint };
+      }
+      verifiedBinaryCache = undefined;
+    }
+    const source = privateRegularFile(resourcePath, { ownerOnly: false, trustedResource: true, maxBytes: 256 * 1024 });
+    const sourceDigest = hash(source);
+    const { compiler, compilerVersion, hostSDK, compilerStats } = toolchain;
+    const fingerprint = hash(JSON.stringify([VERSION, COMPILER_OPT_FLAG, sourceDigest, compiler, compilerVersion, hostSDK,
       String(compilerStats.dev), String(compilerStats.ino), compilerStats.size, compilerStats.mtimeMs]));
     ensurePrivateDirectory(cacheRoot);
     const target = join(cacheRoot, fingerprint);
@@ -48,23 +125,41 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
       try {
         const bytes = privateRegularFile(binary);
         const metadata = JSON.parse(privateRegularFile(receipt, { maxBytes: 4096 }));
-        if (metadata.fingerprint === fingerprint && metadata.sourceDigest === hash(source) && metadata.binaryDigest === hash(bytes)
-          && (lstatSync(binary).mode & 0o100) !== 0) return binary;
+        if (metadata.fingerprint === fingerprint && metadata.sourceDigest === sourceDigest && metadata.binaryDigest === hash(bytes)
+          && (lstatSync(binary).mode & 0o100) !== 0) {
+          verifiedBinaryCache = {
+            compiler, compilerVersion, hostSDK, fingerprint, target, binary, receipt, sourceDigest,
+            resourceStamp: statStamp(resourcePath),
+            cacheRootStamp: statStamp(cacheRoot),
+            targetStamp: statStamp(target),
+            binaryStamp: statStamp(binary),
+            receiptStamp: statStamp(receipt),
+          };
+          return { binary, sourceDigest, fingerprint };
+        }
       } catch { /* An invalid owned cache is not executable authority. */ }
       throw unsupported("FULL_CALLABLE_CACHE_INVALID");
     }
     const staged = join(target, `generator-${randomUUID()}`);
     const host = resolve(dirname(compiler), "../lib/swift/host");
     try {
-      run(compiler, [resourcePath, "-sdk", hostSDK, "-I", host, "-L", host, "-module-cache-path", join(cacheRoot, "module-cache"), "-Xlinker", "-rpath", "-Xlinker", host, "-o", staged], { timeoutMs: 60_000 });
+      run(compiler, [resourcePath, "-O", "-sdk", hostSDK, "-I", host, "-L", host, "-module-cache-path", join(cacheRoot, "module-cache"), "-Xlinker", "-rpath", "-Xlinker", host, "-o", staged], { timeoutMs: 60_000 });
       const bytes = privateRegularFile(staged, { ownerOnly: false });
       // Concurrent publishers never overwrite an existing cache entry. The
       // compile itself is side-effect-free and admission uses the final digest.
       if (existsSync(binary) || existsSync(receipt)) throw unsupported("FULL_CALLABLE_CACHE_CONFLICT");
       artifacts.writeSync(artifacts.resolveContained(target, binary), bytes, { mode: 0o700, replace: false });
-      files.writeJSONSync(receipt, { version: 1, fingerprint, sourceDigest: hash(source), binaryDigest: hash(bytes) },
+      files.writeJSONSync(receipt, { version: 1, fingerprint, sourceDigest, binaryDigest: hash(bytes) },
         { mode: 0o600, createParentMode: 0o700, replace: false, syncDirectory: true });
-      return binary;
+      verifiedBinaryCache = {
+        compiler, compilerVersion, hostSDK, fingerprint, target, binary, receipt, sourceDigest,
+        resourceStamp: statStamp(resourcePath),
+        cacheRootStamp: statStamp(cacheRoot),
+        targetStamp: statStamp(target),
+        binaryStamp: statStamp(binary),
+        receiptStamp: statStamp(receipt),
+      };
+      return { binary, sourceDigest, fingerprint };
     } finally { if (existsSync(staged) && !lstatSync(staged).isSymbolicLink()) artifacts.removeTreeSync(artifacts.resolveContained(target, staged)); }
   }
   function generate(input) {
@@ -72,11 +167,12 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
     validateInput(input);
     const encoded = JSON.stringify(input);
     if (Buffer.byteLength(encoded) > INPUT_LIMIT) throw unsupported();
+    const { binary, sourceDigest } = executableInfo();
     let result;
-    try { result = JSON.parse(run(executable(), ["--full-callable-generator-v1"], { input: encoded })); }
+    try { result = JSON.parse(run(binary, ["--full-callable-generator-v1"], { input: encoded })); }
     catch (error) { if (/^(?:FULL_CALLABLE_|QUEUED_MECHANISM_UNSUPPORTED$)/.test(error?.code || "")) throw error; throw unsupported("FULL_CALLABLE_GENERATOR_INVALID"); }
     validateGeneration(result, input);
-    result.resourceDigest = compilerResourceDigest(resourcePath);
+    result.resourceDigest = sourceDigest;
     return result;
   }
   function instrument(input) {
@@ -86,23 +182,25 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
       || (input.lowerConstants !== undefined && typeof input.lowerConstants !== "boolean")) throw unsupported();
     const encoded = JSON.stringify(input);
     if (Buffer.byteLength(encoded) > INPUT_LIMIT) throw unsupported();
+    const { binary, sourceDigest } = executableInfo();
     let result;
-    try { result = JSON.parse(run(executable(), ["--instrument-stateful-v1"], { input: encoded })); }
+    try { result = JSON.parse(run(binary, ["--instrument-stateful-v1"], { input: encoded })); }
     catch { throw unsupported("FULL_CALLABLE_INSTRUMENTATION_INVALID"); }
     if (result?.schemaVersion !== 1 || result.capability !== "stateful-overlay-v1" || !Array.isArray(result.files)
       || result.files.length > input.files.length || result.files.some(file => !input.files.some(value => value.path === file.path)
         || typeof file.source !== "string" || !Array.isArray(file.owners) || file.owners.length > 1024
         || file.owners.some(owner => typeof owner !== "string" || owner.length > 256)
         || (file.constants !== undefined && !validNameIndex({ [file.path]: file.constants })))) throw unsupported();
-    return { ...result, resourceDigest: compilerResourceDigest(resourcePath) };
+    return { ...result, resourceDigest: sourceDigest };
   }
   // One SwiftSyntax pass per edit set; the same structural rule as generate().
   function classify(files) {
     if (!Array.isArray(files) || !files.length || files.length > 64 || files.some(file => typeof file?.path !== "string"
       || typeof file.before !== "string" || typeof file.after !== "string"
       || Buffer.byteLength(file.before) > 1024 * 1024 || Buffer.byteLength(file.after) > 1024 * 1024)) throw unsupported();
+    const { binary } = executableInfo();
     let result;
-    try { result = JSON.parse(run(executable(), ["--classify-v1"], { input: JSON.stringify({ files }) })); }
+    try { result = JSON.parse(run(binary, ["--classify-v1"], { input: JSON.stringify({ files }) })); }
     catch (error) { if (/^FULL_CALLABLE_/.test(error?.code || "")) throw error; throw unsupported("FULL_CALLABLE_GENERATOR_INVALID"); }
     const routes = ["hot-reload", "rebuild-required", "no-change"];
     if (result?.schemaVersion !== 1 || result.capability !== "classify-v1" || !Array.isArray(result.files) || result.files.length !== files.length
@@ -114,14 +212,14 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
     validateGeneration(generation);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(moduleName || "")) throw unsupported();
     const bytes = privateRegularFile(dylibPath, { ownerOnly: false, maxBytes: 64 * 1024 * 1024 });
-    const symbols = run("/usr/bin/xcrun", ["nm", "-j", "-U", dylibPath]).trim().split(/\r?\n/).filter(Boolean);
+    const symbols = runToolchainTool("nm", ["-j", "-U", dylibPath]).trim().split(/\r?\n/).filter(Boolean);
     const groups = new Map();
     for (const symbol of symbols.filter(value => /(?:TI|TX)$/.test(value))) {
       const key = symbol.slice(0, -2); const value = groups.get(key) || new Set(); value.add(symbol.slice(-2)); groups.set(key, value);
     }
     if (groups.size > 512 || [...groups.values()].some(kinds => !kinds.has("TX"))) throw unsupported("FULL_CALLABLE_COVERAGE_INCOMPLETE");
     const variables = [...groups.keys()].map(key => `${key}TX`);
-    const demangled = variables.length ? run("/usr/bin/xcrun", ["swift-demangle", "--compact"], { input: variables.join("\n") + "\n" }).trim().split(/\r?\n/) : [];
+    const demangled = variables.length ? runToolchainTool("swift-demangle", ["--compact"], { input: variables.join("\n") + "\n" }).trim().split(/\r?\n/) : [];
     if (demangled.length !== variables.length || demangled.some(name => !name.startsWith("dynamically replaceable variable for "))) throw unsupported("FULL_CALLABLE_COVERAGE_INCOMPLETE");
     const originalKeys = new Set(symbols.filter(value => value.endsWith("Tx")).map(value => value.slice(0, -2)));
     const originals = (generation.statefulComponents || []).flatMap(component => component.slots.flatMap(slot =>
@@ -153,18 +251,27 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
       member.swift.push({ symbol: variables[index], accessor });
     }
     if (originals.some(slot => !slot.seen)) throw unsupported("FULL_CALLABLE_COVERAGE_INCOMPLETE");
-    const loadCommands = run("/usr/bin/xcrun", ["otool", "-l", dylibPath]);
+    const loadCommands = runToolchainTool("otool", ["-l", dylibPath]);
     rejectInitializers(loadCommands);
-    const metadata = run("/usr/bin/xcrun", ["otool", "-ov", dylibPath]);
+    const metadata = runToolchainTool("otool", ["-ov", dylibPath]);
     const categories = parseObjCCategories(metadata, { selectorReferences: selectorReferences(loadCommands, metadata) });
     if (categoryCountFromLoadCommands(loadCommands) !== categories.length) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
     const callbacks = [];
+    const classDemangleCache = new Map();
+    const objcRuntimeCache = new Map();
     for (const category of categories) {
       const alias = /^__swiftSim_full_g[a-f0-9]{24,64}_f\d+_\d+(?::(?:[A-Za-z_$][A-Za-z0-9_$]*:)*)?$/;
       const replacements = category.methods.filter(method => alias.test(method.selector));
       const consumed = new Set();
       if (!replacements.length || category.methods.length !== replacements.length * 2
         || new Set(category.methods.map(method => method.selector)).size !== category.methods.length) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
+      let classDescription = classDemangleCache.get(category.classSymbol);
+      if (classDescription === undefined) {
+        classDescription = runToolchainTool("swift-demangle", ["--compact"], { input: category.classSymbol + "\n" }).trim();
+        classDemangleCache.set(category.classSymbol, classDescription);
+      }
+      const owner = classDescription.replace(`type metadata for ${generation.module}.`, "").replace(/\(([^ ]+) in _[A-Fa-f0-9]+\)/g, "$1");
+      let runtimeName;
       for (const replacement of replacements) {
       const originals = category.methods.filter(method => !alias.test(method.selector) && method.encoding === replacement.encoding && method.imp === replacement.imp);
       if (originals.length !== 1 || consumed.has(originals[0].selector)) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
@@ -173,13 +280,17 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
       const matches = members.filter(member => member.kind === "function" && member.replacementName === replacementIdentifier);
       if (matches.length !== 1 || matches[0].swift.length || matches[0].objc.length) throw unsupported("FULL_CALLABLE_COVERAGE_INCOMPLETE");
       const member = matches[0];
-      const classDescription = run("/usr/bin/xcrun", ["swift-demangle", "--compact"], { input: category.classSymbol + "\n" }).trim();
-      const owner = classDescription.replace(`type metadata for ${generation.module}.`, "").replace(/\(([^ ]+) in _[A-Fa-f0-9]+\)/g, "$1");
       if (category.classSymbol.startsWith("_OBJC_CLASS_$_")) {
         if (category.className !== category.classSymbol.slice("_OBJC_CLASS_$_".length) || category.className !== member.owner) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
       } else {
         if (!classDescription.startsWith(`type metadata for ${generation.module}.`) || owner !== member.owner.split(/\s+where\s+/)[0] || !category.classSymbol.endsWith("CN")) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
-        const runtimeName = run("/usr/bin/xcrun", ["swift-demangle", "--remangle-objc-rt"], { input: category.classSymbol.slice(0, -1) + "\n" }).trim();
+        if (runtimeName === undefined) {
+          runtimeName = objcRuntimeCache.get(category.classSymbol);
+          if (runtimeName === undefined) {
+            runtimeName = runToolchainTool("swift-demangle", ["--remangle-objc-rt"], { input: category.classSymbol.slice(0, -1) + "\n" }).trim();
+            objcRuntimeCache.set(category.classSymbol, runtimeName);
+          }
+        }
         if (!runtimeName.startsWith("_TC") || category.className !== "_Tt" + runtimeName.slice(2)) throw unsupported("FULL_CALLABLE_OBJC_METADATA_INVALID");
       }
       // Swift selector spelling can differ from the source labels. The compiler
@@ -203,7 +314,14 @@ export function createFullCallableCompiler({ runner, cacheRoot, resourcePath = S
 }
 
 export function replacementProofDigest(proof) { return replacementCoverageDigest(proof); }
-export function compilerResourceDigest(resourcePath = SOURCE) { return hash(privateRegularFile(resourcePath, { ownerOnly: false, trustedResource: true, maxBytes: 256 * 1024 })); }
+export function compilerResourceDigest(resourcePath = SOURCE) {
+  const stamp = statStamp(resourcePath);
+  const cached = stamp ? resourceDigestCache.get(resourcePath) : undefined;
+  if (cached && cached.stamp === stamp) return cached.digest;
+  const digest = hash(privateRegularFile(resourcePath, { ownerOnly: false, trustedResource: true, maxBytes: 256 * 1024 }));
+  if (stamp) resourceDigestCache.set(resourcePath, { stamp, digest });
+  return digest;
+}
 function hash(value) { return createHash("sha256").update(value).digest("hex"); }
 function unsupported(code = "QUEUED_MECHANISM_UNSUPPORTED") { return Object.assign(new Error("The live compiler could not prove complete callable replacement coverage. No patch was admitted."), { code }); }
 function privateRegularFile(path, { ownerOnly = true, trustedResource = false, maxBytes = OUTPUT_LIMIT } = {}) {

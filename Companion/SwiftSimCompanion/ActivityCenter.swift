@@ -233,6 +233,13 @@ final class ActivityCenter: ObservableObject {
     private var subscriptions: Set<AnyCancellable> = []
     private let defaults: UserDefaults
     private let transport: ((URLRequest) async throws -> (Data, HTTPURLResponse))?
+    private let jsonDecoder = JSONDecoder()
+    private let jsonEncoder = JSONEncoder()
+    private lazy var httpSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 65
+        return URLSession(configuration: configuration, delegate: ActivityRedirectFence(), delegateQueue: nil)
+    }()
     let notifications: CompanionNotifications
 
     init(defaults: UserDefaults = .standard, notifications: CompanionNotifications? = nil, transport: ((URLRequest) async throws -> (Data, HTTPURLResponse))? = nil) {
@@ -274,7 +281,7 @@ final class ActivityCenter: ObservableObject {
             let key = "swiftSim.activity.\(digest)"
             cacheKey = key
             if let data = defaults.data(forKey: key), data.count < 512 * 1024,
-               let saved = try? JSONDecoder().decode(ActivityCache.self, from: data) {
+               let saved = try? jsonDecoder.decode(ActivityCache.self, from: data) {
                 cache = saved
                 cache.preferences = saved.preferences.adoptingCurrentDefaults(previousVersion: saved.preferenceDefaultsVersion)
                 cache.preferenceDefaultsVersion = 1
@@ -331,26 +338,34 @@ final class ActivityCenter: ObservableObject {
             var url = mac.baseURL.appending(path: "api/activity")
             url = url.appending(queryItems: [.init(name: "after", value: String(fromBeginning ? 0 : cache.cursor)), .init(name: "deviceId", value: deviceId)])
             let data = try await request(url: url, method: "GET", body: nil, mac: mac)
-            let feed = try JSONDecoder().decode(ActivityFeed.self, from: data)
+            let feed = try jsonDecoder.decode(ActivityFeed.self, from: data)
             guard feed.isValid, feed.cursor >= cache.cursor else { throw URLError(.cannotParseResponse) }
             guard isCurrent(mac, expected) else { return }
+            let previousInstallationID = cache.installationId
+            let nextStatuses = feed.deliveryStatus?.apps ?? [:]
+            if feed.events.isEmpty && feed.cursor == cache.cursor && cache.hasSynced && previousInstallationID == feed.installationId {
+                if providerStatus != feed.notificationStatus { providerStatus = feed.notificationStatus }
+                if deliveryStatuses != nextStatuses { deliveryStatuses = nextStatuses }
+                if errorMessage != nil { errorMessage = nil }
+                baselineReceived = true
+                if !pendingFullRefresh { await handlePendingTap(refreshFirst: false) }
+                return
+            }
             let previousCursor = cache.cursor
             let previousEvents = Dictionary(uniqueKeysWithValues: cache.events.map { ($0.id, $0) })
             var merged = previousEvents
             for event in feed.events { merged[event.id] = event }
             cache.events = merged.values.sorted { $0.sequence < $1.sequence }.suffix(200).map { $0 }
             cache.cursor = max(cache.cursor, feed.cursor)
-            let previousInstallationID = cache.installationId
             cache.installationId = feed.installationId
             if previousInstallationID != feed.installationId {
                 Task { await synchronizeRegistration() }
             }
             if !cache.hasSynced { cache.readCursor = cache.cursor }
             cache.hasSynced = true
-            providerStatus = feed.notificationStatus
-            let nextStatuses = feed.deliveryStatus?.apps ?? [:]
+            if providerStatus != feed.notificationStatus { providerStatus = feed.notificationStatus }
             if deliveryStatuses != nextStatuses { deliveryStatuses = nextStatuses }
-            errorMessage = nil
+            if errorMessage != nil { errorMessage = nil }
             if baselineReceived, let event = feed.events.last(where: { event in
                 event.sequence > previousCursor && event.isMeaningful
                     && !(previousEvents[event.id]?.hasSameOccurrence(as: event) ?? false)
@@ -375,7 +390,7 @@ final class ActivityCenter: ObservableObject {
         guard isCurrent(expectedMac, expected) else { throw URLError(.userAuthenticationRequired) }
         let data = try await request(url: expectedMac.baseURL.appending(path: "api/device-builds/\(id)"),
                                      method: "GET", body: nil, mac: expectedMac, timeout: 8)
-        let status = try JSONDecoder().decode(DeviceBuildStatus.self, from: data)
+        let status = try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
         guard isCurrent(expectedMac, expected), status.id == id else { throw URLError(.badServerResponse) }
         return status
     }
@@ -411,7 +426,7 @@ final class ActivityCenter: ObservableObject {
             if notifications.authorization == .denied { body["token"] = "" }
             else if let token = notifications.deviceToken { body["token"] = token }
             if let diagnostics = notifications.diagnostics?.scoped(to: cache.installationId),
-               let encoded = try? JSONEncoder().encode(diagnostics),
+               let encoded = try? jsonEncoder.encode(diagnostics),
                let value = try? JSONSerialization.jsonObject(with: encoded) {
                 body["diagnostics"] = value
             }
@@ -419,7 +434,7 @@ final class ActivityCenter: ObservableObject {
                 let data = try await request(url: mac.baseURL.appending(path: "api/activity/device"), method: "POST", body: JSONSerialization.data(withJSONObject: body), mac: mac)
                 guard isCurrent(mac, expected) else { continue }
                 struct Registration: Decodable { let notificationStatus: ActivityProviderStatus }
-                providerStatus = try JSONDecoder().decode(Registration.self, from: data).notificationStatus
+                providerStatus = try jsonDecoder.decode(Registration.self, from: data).notificationStatus
             } catch {
                 guard isCurrent(mac, expected) else { continue }
                 errorMessage = "Notification preferences will sync when this Mac reconnects."
@@ -455,7 +470,7 @@ final class ActivityCenter: ObservableObject {
             let busy: AppTestingBusy?
             let nextRequest: AppTestingRequest?
         }
-        let value = try JSONDecoder().decode(Envelope.self, from: data)
+        let value = try jsonDecoder.decode(Envelope.self, from: data)
         guard isCurrent(mac, expected), value.macID == installation, value.macID == testingMacID else { throw URLError(.badServerResponse) }
         if let item = value.request {
             guard [600, 3600].contains(value.maximumSeconds ?? 0), item.isValid,
@@ -469,23 +484,23 @@ final class ActivityCenter: ObservableObject {
 
     var testingMacID: String? { cache.installationId }
 
-    enum TestingApprovalError: Error {
+    enum TestingApprovalError: Error, Equatable {
         case expired
         case authenticationFailed
         case presentationInactive
         case helperUpdateRequired
         case runnerPreparationRequired
-        case runnerDurationMismatch
+        case runnerDurationMismatch(actualMinutes: Int? = nil)
     }
     enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
     enum TestingRunnerState: Equatable {
         case ready(expiresAt: TimeInterval?)
         case preparationRequired(expiresAt: TimeInterval?)
-        case durationMismatch(expiresAt: TimeInterval?)
+        case durationMismatch(expiresAt: TimeInterval?, actualMinutes: Int? = nil)
 
         var expiresAt: TimeInterval? {
             switch self {
-            case .ready(let value), .preparationRequired(let value), .durationMismatch(let value): return value
+            case .ready(let value), .preparationRequired(let value), .durationMismatch(let value, _): return value
             }
         }
     }
@@ -504,16 +519,22 @@ final class ActivityCenter: ObservableObject {
             .init(name: "deviceId", value: deviceId), .init(name: "runnerMinutes", value: String(item.minutes ?? 10)),
         ])
         let data = try await request(url: url, method: "GET", body: nil, mac: mac, timeout: 17)
-        struct Envelope: Decodable { let macID: String; let outcome: String; let expiresAt: TimeInterval? }
-        let value = try JSONDecoder().decode(Envelope.self, from: data)
+        struct Envelope: Decodable {
+            let macID: String
+            let outcome: String
+            let expiresAt: TimeInterval?
+            let runnerDurationMinutes: Int?
+        }
+        let value = try jsonDecoder.decode(Envelope.self, from: data)
         guard isCurrent(mac, revision), value.macID == testingMacID else { throw URLError(.badServerResponse) }
+        let actualMinutes = value.runnerDurationMinutes.flatMap { [5, 10, 30, 60].contains($0) ? $0 : nil }
         switch value.outcome {
         case "runner-ready": return .ready(expiresAt: value.expiresAt)
         // The old helper ignores runnerMinutes and returns ordinary request status.
         case "request-pending": throw TestingApprovalError.helperUpdateRequired
         case "no-pending-request", "request-closed", "request-cancelled": throw TestingApprovalError.expired
         case "runner-preparation-required": return .preparationRequired(expiresAt: value.expiresAt)
-        case "runner-duration-mismatch": return .durationMismatch(expiresAt: value.expiresAt)
+        case "runner-duration-mismatch": return .durationMismatch(expiresAt: value.expiresAt, actualMinutes: actualMinutes)
         default: throw URLError(.badServerResponse)
         }
     }
@@ -536,7 +557,7 @@ final class ActivityCenter: ObservableObject {
             }
             switch state {
             case .ready: return
-            case .durationMismatch: throw TestingApprovalError.runnerDurationMismatch
+            case .durationMismatch(_, let actualMinutes): throw TestingApprovalError.runnerDurationMismatch(actualMinutes: actualMinutes)
             case .preparationRequired:
                 if attempt + 1 < maxAttempts {
                     try await sleep(.seconds(1))
@@ -588,9 +609,9 @@ final class ActivityCenter: ObservableObject {
         guard current.canAllow else { throw TestingApprovalError.expired }
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.sending)
-        try await respondToTesting(current, action: "approve", mac: mac, revision: expected)
+        let confirmed = try await respondToTesting(current, action: "approve", mac: mac, revision: expected)
         testingAuthorization = nil
-        return current
+        return confirmed ?? current
     }
 
     private func requireTestingAuthentication(
@@ -620,16 +641,21 @@ final class ActivityCenter: ObservableObject {
         try await respondToTesting(item, action: "cancel", mac: mac, revision: generation)
     }
 
-    private func respondToTesting(_ item: AppTestingRequest, action: String, mac: PairedMac, revision: UInt64) async throws {
+    @discardableResult
+    private func respondToTesting(_ item: AppTestingRequest, action: String, mac: PairedMac, revision: UInt64) async throws -> AppTestingRequest? {
         guard item.isValid else { throw URLError(.badURL) }
         var payload: [String: Any] = ["deviceId": deviceId, "action": action]
         if action == "approve" { payload["minutes"] = item.minutes ?? 10 }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let data = try await request(url: mac.baseURL.appending(path: "api/app-testing/\(item.id)"), method: "POST", body: body, mac: mac, timeout: action == "cancel" ? 55 : 12)
-        struct Envelope: Decodable { let macID: String; let outcome: String }
-        let value = try JSONDecoder().decode(Envelope.self, from: data)
+        struct Envelope: Decodable { let macID: String; let outcome: String; let request: AppTestingRequest? }
+        let value = try jsonDecoder.decode(Envelope.self, from: data)
         guard isCurrent(mac, revision), value.macID == cache.installationId,
               (action == "approve" ? ["request-approved", "request-consumed"].contains(value.outcome) : value.outcome == "request-cancelled") else { throw URLError(.badServerResponse) }
+        if action == "approve", let confirmed = value.request, confirmed.isValid, confirmed.id == item.id {
+            return confirmed
+        }
+        return nil
     }
 
     func open(_ requestedEvent: ActivityEvent) async {
@@ -686,13 +712,15 @@ final class ActivityCenter: ObservableObject {
         generation == revision && mac?.id == expected.id && mac?.token == expected.token
     }
     private func publishCache() {
-        events = cache.events.reversed()
-        preferences = cache.preferences
-        unreadCount = cache.events.filter { $0.sequence > cache.readCursor }.count
+        let nextEvents = Array(cache.events.reversed())
+        if events != nextEvents { events = nextEvents }
+        if preferences != cache.preferences { preferences = cache.preferences }
+        let nextUnread = cache.events.reduce(0) { $0 + ($1.sequence > cache.readCursor ? 1 : 0) }
+        if unreadCount != nextUnread { unreadCount = nextUnread }
         saveCache()
     }
     private func saveCache() {
-        guard let cacheKey, let data = try? JSONEncoder().encode(cache), data.count < 512 * 1024 else { return }
+        guard let cacheKey, let data = try? jsonEncoder.encode(cache), data.count < 512 * 1024 else { return }
         defaults.set(data, forKey: cacheKey)
     }
     private func request(url: URL, method: String, body: Data?, mac: PairedMac, timeout: TimeInterval = 12) async throws -> Data {
@@ -707,11 +735,7 @@ final class ActivityCenter: ObservableObject {
             guard response.statusCode == 200, data.count < 512 * 1024 else { throw URLError(.badServerResponse) }
             return data
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForResource = timeout + 8
-        let session = URLSession(configuration: configuration, delegate: ActivityRedirectFence(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await httpSession.data(for: request)
         guard let response = response as? HTTPURLResponse, response.statusCode == 200, data.count < 512 * 1024 else { throw URLError(.badServerResponse) }
         return data
     }

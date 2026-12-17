@@ -387,3 +387,42 @@ test("stream recovery is single-controller state and preserves response semantic
   assert.match(value.logs.join("\n"), /stream stalled; recovering tracked simulator/);
   assert.equal(closeListeners.size, 0);
 });
+
+test("continuous gesture and multitouch move events forward without per-move session persistence", async () => {
+  const value = session();
+  const store = createStore({ initial: [value] });
+  const { controller } = controllerHarness({ store });
+  const originalWebSocket = globalThis.WebSocket;
+  const sentFrames = [];
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      queueMicrotask(() => this.onopen?.());
+    }
+    send(frame) {
+      sentFrames.push(frame);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket;
+  try {
+    await controller.sendGesture(value, { type: "begin", x: 0.2, y: 0.3 });
+    for (let i = 0; i < 10; i++) {
+      await controller.sendGesture(value, { type: "move", x: 0.2 + i * 0.01, y: 0.3 });
+    }
+    await controller.sendGesture(value, { type: "end", x: 0.3, y: 0.3 });
+    await controller.sendMultiTouch(value, { type: "begin", x1: 0.2, y1: 0.3, x2: 0.8, y2: 0.7 });
+    await controller.sendMultiTouch(value, { type: "move", x1: 0.25, y1: 0.35, x2: 0.75, y2: 0.65 });
+    await controller.sendMultiTouch(value, { type: "end", x1: 0.3, y1: 0.4, x2: 0.7, y2: 0.6 });
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
+  }
+
+  assert.equal(sentFrames.length, 15);
+  assert.equal(store.saves.length, 4);
+  assert.equal(value.logs.filter((line) => line.includes("move")).length, 0);
+});

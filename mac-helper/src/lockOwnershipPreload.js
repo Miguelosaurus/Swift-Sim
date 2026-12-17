@@ -22,6 +22,7 @@ const originalWriteFileSync = fs.writeFileSync;
 const RECLAIM_FILE = ".swift-sim-reclaim.json";
 const LEGACY_OWNER_GRACE_MS = 30_000;
 let installed = false;
+let cachedCurrentProcessStartedAt = "";
 
 export function installLockOwnershipGuard() {
   if (installed) return;
@@ -56,8 +57,10 @@ export function installLockOwnershipGuard() {
   fs.rmSync = function guardedRmSync(path, options) {
     if (options?.recursive === true && looksLikeLockDirectory(path)) {
       const owner = readOwner(path);
-      if (owner && ownerBelongsToAnotherLiveProcess(owner)) return;
-      if (!ownerBelongsToCurrentProcess(owner) && !claimLockRemoval(path, owner)) return;
+      if (!ownerBelongsToCurrentProcess(owner)) {
+        if (owner && ownerBelongsToAnotherLiveProcess(owner)) return;
+        if (!claimLockRemoval(path, owner)) return;
+      }
     }
     return originalRmSync.call(this, path, options);
   };
@@ -71,7 +74,7 @@ export function installLockOwnershipGuard() {
 }
 
 export function ownerBelongsToAnotherLiveProcess(owner) {
-  return lockOwnerIsAlive(owner) && !ownerBelongsToCurrentProcess(owner);
+  return !ownerBelongsToCurrentProcess(owner) && lockOwnerIsAlive(owner);
 }
 
 export function renewalCancellationBelongsToDeadProcess(marker) {
@@ -394,6 +397,16 @@ function processIsAlive(pid) {
 }
 
 function processStartedAt(pid) {
+  if (Number(pid) === process.pid) {
+    if (!cachedCurrentProcessStartedAt) {
+      const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+        encoding: "utf8",
+      });
+      cachedCurrentProcessStartedAt =
+        result.status === 0 ? String(result.stdout || "").trim() : "";
+    }
+    return cachedCurrentProcessStartedAt;
+  }
   const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" });
   return result.status === 0 ? String(result.stdout || "").trim() : "";
 }

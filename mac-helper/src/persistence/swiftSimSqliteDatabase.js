@@ -62,6 +62,8 @@ export class SwiftSimSqliteDatabase {
       this.#database.exec("PRAGMA busy_timeout = 5000");
       this.#database.exec("PRAGMA journal_mode = WAL");
       this.#database.exec("PRAGMA synchronous = FULL");
+      this.#database.exec("PRAGMA temp_store = MEMORY");
+      this.#database.exec("PRAGMA cache_size = -16384");
       this.migrate();
       const health = this.health();
       if (!health.ok) throw databaseHealthError(health);

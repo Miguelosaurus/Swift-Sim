@@ -8,9 +8,16 @@ const TEXT = /\.(swift|m|mm|h|c|cpp|json|plist|pbxproj|entitlements|xcconfig|xcs
 function scan(root) {
   const files = new Map(); let textBytes = 0;
   function visit(directory) {
-    for (const name of readdirSync(directory).sort()) {
+    const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const name = entry.name;
       if (OMIT.has(name)) continue;
-      const path = join(directory, name); const stat = lstatSync(path);
+      const path = join(directory, name);
+      if (entry.isSymbolicLink()) throw new Error("Build inputs contain an untracked external link.");
+      if (entry.isDirectory()) { visit(path); continue; }
+      const stat = lstatSync(path);
       if (stat.isSymbolicLink()) throw new Error("Build inputs contain an untracked external link.");
       if (stat.isDirectory()) { visit(path); continue; }
       if (!stat.isFile() || files.size >= 32768) throw new Error("Build input inventory exceeds its limit.");
@@ -27,10 +34,27 @@ export function snapshotBuildInputs(root) {
   const before = scan(root);
   const verify = () => {
     const after = scan(root);
-    if (before.size !== after.size || [...before].some(([path, value]) => after.get(path) !== value)) {
+    if (before.size !== after.size) {
       throw Object.assign(new Error("Project inputs changed during the build. The build was held; no installation was requested."), { code: "BUILD_INPUTS_CHANGED" });
     }
+    for (const [path, value] of before) {
+      if (after.get(path) !== value) {
+        throw Object.assign(new Error("Project inputs changed during the build. The build was held; no installation was requested."), { code: "BUILD_INPUTS_CHANGED" });
+      }
+    }
   };
-  verify.fingerprint = createHash("sha256").update(JSON.stringify([...before])).digest("hex");
+  const digest = createHash("sha256");
+  digest.update("[");
+  let first = true;
+  for (const [path, value] of before) {
+    digest.update(first ? "[" : ",[");
+    digest.update(JSON.stringify(path));
+    digest.update(",");
+    digest.update(JSON.stringify(value));
+    digest.update("]");
+    first = false;
+  }
+  digest.update("]");
+  verify.fingerprint = digest.digest("hex");
   return verify;
 }

@@ -18,13 +18,49 @@ const PUSH_TTL = 60 * 60_000;
 export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "notifications"), fileStore = new NodeAtomicFileStore(), lockManager, now = () => Date.now(), newId = randomUUID } = {}) {
   if (!isAbsolute(rootPath || "")) throw failure("ACTIVITY_ROOT_INVALID");
   const root = resolve(rootPath); const path = join(root, "activity.json");
+  let cached;
+  function fileStamp(stat) {
+    return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : "";
+  }
+  function computeNextExpiry(journal) {
+    let earliest = Infinity;
+    for (const event of journal.events) earliest = Math.min(earliest, event.time + EVENT_TTL);
+    for (const item of journal.quietCohorts || []) earliest = Math.min(earliest, item.expiresAt);
+    if (journal.jobs.length) {
+      const eventIds = new Set(journal.events.map((event) => event.id));
+      for (const job of journal.jobs) {
+        if (!eventIds.has(job.eventId) || job.epoch !== journal.epoch || job.providerGeneration !== journal.providerGeneration
+          || !journal.devices.some((device) => device.id === job.deviceId && device.revision === job.registrationRevision && device.enabled)) {
+          return 0;
+        }
+        earliest = Math.min(earliest, job.expiresAt);
+      }
+    }
+    return earliest;
+  }
+  function emptyJournal() {
+    return { schemaVersion: 1, nextSequence: 1, epoch: "", providerGeneration: "unconfigured", initialized: false, events: [], devices: [], jobs: [], observations: {}, quietCohorts: [] };
+  }
   function read() {
     assertPrivate(root, "directory");
     const stat = assertPrivate(path, "file");
-    if (!stat) return { schemaVersion: 1, nextSequence: 1, epoch: "", providerGeneration: "unconfigured", initialized: false, events: [], devices: [], jobs: [], observations: {}, quietCohorts: [] };
+    if (!stat) return emptyJournal();
     if (stat.size > MAX_BYTES) throw failure("ACTIVITY_STORE_INVALID");
     let value; try { value = fileStore.readJSONSync(path); validateJournal(value); value.quietCohorts ||= []; } catch { throw failure("ACTIVITY_STORE_INVALID"); }
     return value;
+  }
+  function readCached() {
+    assertPrivate(root, "directory");
+    const stat = assertPrivate(path, "file");
+    if (!stat) { cached = undefined; return { journal: emptyJournal(), nextExpiryAt: Infinity }; }
+    if (stat.size > MAX_BYTES) throw failure("ACTIVITY_STORE_INVALID");
+    const stamp = fileStamp(stat);
+    if (cached && cached.stamp === stamp) return cached;
+    let value; try { value = fileStore.readJSONSync(path); validateJournal(value); value.quietCohorts ||= []; } catch { throw failure("ACTIVITY_STORE_INVALID"); }
+    const afterStat = assertPrivate(path, "file");
+    const entry = { stamp: fileStamp(afterStat), journal: value, nextExpiryAt: computeNextExpiry(value) };
+    cached = entry.stamp === stamp ? entry : undefined;
+    return entry;
   }
   async function mutate(operation) {
     if (!lockManager || typeof lockManager.withLock !== "function") throw failure("ACTIVITY_LOCK_REQUIRED");
@@ -35,7 +71,11 @@ export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "
       prune(journal, time);
       const encoded = JSON.stringify(journal);
       if (Buffer.byteLength(encoded) > MAX_BYTES) throw failure("ACTIVITY_CAPACITY_EXHAUSTED");
-      if (encoded !== previous) await fileStore.writeJSON(path, journal, { mode: 0o600, createParentMode: 0o700, replace: true, syncDirectory: true });
+      if (encoded !== previous) {
+        await fileStore.writeJSON(path, journal, { mode: 0o600, createParentMode: 0o700, replace: true, syncDirectory: true });
+        const afterStat = assertPrivate(path, "file");
+        cached = afterStat ? { stamp: fileStamp(afterStat), journal, nextExpiryAt: computeNextExpiry(journal) } : undefined;
+      }
       return structuredClone(result);
     });
   }
@@ -46,15 +86,28 @@ export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "
     if (journal.providerGeneration !== generation) { journal.providerGeneration = generation; journal.jobs = []; }
   }
   return Object.freeze({
-    snapshot: () => structuredClone(read()),
+    snapshot: () => structuredClone(readCached().journal),
+    peek: () => readCached().journal,
+    isSyncNoOp({ entries = [], observations = {}, epoch, providerGeneration = "unconfigured" } = {}) {
+      if (entries.length) return false;
+      const entry = readCached();
+      const journal = entry.journal;
+      if (!journal.initialized || journal.epoch !== epoch || journal.providerGeneration !== providerGeneration || now() >= entry.nextExpiryAt) return false;
+      const nextEntries = Object.entries(observations || {}).slice(-2000);
+      const prev = journal.observations || {};
+      const prevKeys = Object.keys(prev);
+      if (prevKeys.length !== nextEntries.length) return false;
+      for (const [key, value] of nextEntries) if (!Object.hasOwn(prev, key) || prev[key] !== value) return false;
+      return true;
+    },
     notificationDiagnostics() {
-      const value = read();
+      const value = readCached().journal;
       return { schemaVersion: 1, devices: value.devices.map((device) => ({ enabled: device.enabled, preferences: device.preferences, ...(device.diagnostics ? { diagnostics: device.diagnostics } : {}) })),
         recentAlerts: value.events.filter((event) => ["build-ready", "live-applied", "attention"].includes(event.kind) || event.lastPushState).slice(-20).map((event) => ({ eventId: event.id, kind: event.kind, ...(event.buildId ? { buildId: event.buildId } : {}), ...(event.requestId ? { requestId: event.requestId } : {}), acceptance: event.lastPushState || "unconfirmed", pendingAttempts: value.jobs.filter((job) => job.eventId === event.id).length, ...(event.lastPushAt ? { observedAt: event.lastPushAt } : {}) })) };
     },
     feed({ after = 0, deviceId, epoch } = {}) {
       if (!Number.isSafeInteger(after) || after < 0) throw failure("ACTIVITY_CURSOR_INVALID");
-      const value = read();
+      const value = readCached().journal;
       const matching = value.events.filter((event) => event.sequence > after);
       const events = matching.slice(-200).map(publicEvent);
       const device = value.epoch === epoch ? value.devices.find((item) => item.id === deviceId) : null;
@@ -64,9 +117,10 @@ export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "
       return mutate((journal, time) => {
         context(journal, epoch, providerGeneration, isCurrent);
         const initial = !journal.initialized;
+        const eventsById = new Map(journal.events.map((item) => [item.id, item]));
         for (const input of entries) {
           const event = normalizeEvent(input, time);
-          const existing = journal.events.find((item) => item.id === event.id);
+          const existing = eventsById.get(event.id);
           if (existing && ["kind", "state", "title", "message", "revision", "launchURL"].every((key) => existing[key] === event[key])) continue;
           // Presentation changes refresh the inbox without replaying an occurrence
           // or discarding an alert already waiting to be sent.
@@ -80,10 +134,12 @@ export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "
             // sequence and cannot understand the presentation-only marker.
             continue;
           }
-          journal.events = journal.events.filter((item) => item.id !== event.id);
+          if (existing) journal.events = journal.events.filter((item) => item.id !== event.id);
           journal.jobs = journal.jobs.filter((item) => item.eventId !== event.id);
           if (event.kind === "live-applied") { journal.jobs = journal.jobs.filter((job) => job.collapseId !== event.cohortId); journal.quietCohorts = journal.quietCohorts.filter((item) => item.collapseId !== event.cohortId); }
-          journal.events.push({ ...event, ...(existing ? { createdAt: existing.createdAt, updatedAt: event.createdAt } : {}), sequence: journal.nextSequence++ });
+          const nextEvent = { ...event, ...(existing ? { createdAt: existing.createdAt, updatedAt: event.createdAt } : {}), sequence: journal.nextSequence++ };
+          journal.events.push(nextEvent);
+          eventsById.set(nextEvent.id, nextEvent);
           if (initial || !notifyReady || input.notify === false || time - event.time > PUSH_TTL) continue;
           const preference = PREFERENCE_FOR_KIND[event.kind];
           if (!preference) continue;
@@ -144,7 +200,7 @@ export function createActivityStore({ rootPath = join(homedir(), ".swift-sim", "
       });
     },
     claimIsCurrent(id, token, { epoch, providerGeneration } = {}) {
-      const journal = read();
+      const journal = readCached().journal;
       return journal.epoch === epoch && journal.providerGeneration === providerGeneration && journal.jobs.some((job) => job.id === id && job.claim?.token === token && job.claim.expiresAt > now() && job.expiresAt > now() && job.epoch === epoch && job.providerGeneration === providerGeneration && journal.devices.some((device) => device.id === job.deviceId && device.revision === job.registrationRevision && device.enabled));
     },
     async settle(id, claimToken, outcome, { epoch, providerGeneration } = {}) {

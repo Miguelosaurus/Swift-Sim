@@ -14,6 +14,8 @@ export class SqlitePairingAuthorityRepository {
   #activateStatement;
   #rollbackStatement;
   #finalizeStatement;
+  /** @type {{ raw: Record<string, unknown>, state: PairingAuthorityState } | undefined} */
+  #cachedState;
 
   /** @param {SwiftSimSqliteDatabase} database */
   constructor(database) {
@@ -68,7 +70,29 @@ export class SqlitePairingAuthorityRepository {
 
   /** @returns {PairingAuthorityState} */
   current() {
-    return mapAuthorityRow(this.#readStatement.get());
+    const row = this.#readStatement.get();
+    if (row && typeof row === "object" && !Array.isArray(row)) {
+      const raw = /** @type {Record<string, unknown>} */ (row);
+      const cached = this.#cachedState;
+      if (
+        cached &&
+        cached.raw.mode === raw.mode &&
+        cached.raw.preparation_id === raw.preparation_id &&
+        cached.raw.source_revision === raw.source_revision &&
+        cached.raw.projection_hash === raw.projection_hash &&
+        cached.raw.cutover_at === raw.cutover_at &&
+        cached.raw.rollback_expires_at === raw.rollback_expires_at &&
+        cached.raw.finalized_at === raw.finalized_at &&
+        cached.raw.revision === raw.revision
+      ) {
+        return cached.state;
+      }
+      const state = mapAuthorityRow(raw);
+      this.#cachedState = { raw, state };
+      return state;
+    }
+    this.#cachedState = undefined;
+    return mapAuthorityRow(row);
   }
 
   /** @param {PairingAuthorityPreparation} preparation @returns {PairingAuthorityState} */

@@ -39,6 +39,10 @@ export class SqlitePairingMutationRepository {
     return this.#reader.read();
   }
 
+  readCredential() {
+    return this.#reader.readCredential();
+  }
+
   /** @template T @param {(snapshot: PairingMutableSnapshot) => T} operation @returns {T} */
   mutate(operation) {
     if (typeof operation !== "function")
@@ -87,11 +91,11 @@ export class SqlitePairingStore {
   }
 
   current() {
-    const credential = this.#repository.read().credential;
+    const credential = this.#repository.readCredential();
     if (!credential) {
       throw new Error("SQLite pairing authority is active but no pairing credential exists.");
     }
-    return structuredClone(credential);
+    return { ...credential };
   }
 
   load() {
@@ -141,7 +145,11 @@ export class SqlitePairingStore {
 
   /** @param {string | undefined | null} token */
   tokenMatches(token) {
-    const expected = this.current().token;
+    const credential = this.#repository.readCredential();
+    if (!credential) {
+      throw new Error("SQLite pairing authority is active but no pairing credential exists.");
+    }
+    const expected = credential.token;
     if (!expected || !token) return false;
     const left = Buffer.from(String(expected), "utf8");
     const right = Buffer.from(String(token), "utf8");

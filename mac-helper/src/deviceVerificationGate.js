@@ -135,7 +135,11 @@ function processIsAlive(pid) {
   }
 }
 
+let cachedSelfStartedAt = "";
 function processStartedAt(pid) {
+  if (Number(pid) === process.pid && cachedSelfStartedAt) return cachedSelfStartedAt;
   const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" });
-  return result.status === 0 ? String(result.stdout || "").trim() : "";
+  const startedAt = result.status === 0 ? String(result.stdout || "").trim() : "";
+  if (Number(pid) === process.pid && startedAt) cachedSelfStartedAt = startedAt;
+  return startedAt;
 }

@@ -11,6 +11,12 @@ final class SwiftSimFrameRecorder: NSObject {
     private static let armSeconds = 6.0
     private static let maxSamples = 1_024
 
+    private struct FrameSample {
+        let elapsedUs: Int
+        let deltaUs: Int
+        let budgetUs: Int
+    }
+
     @MainActor
     private final class Capture {
         let id: String
@@ -21,7 +27,7 @@ final class SwiftSimFrameRecorder: NSObject {
         weak var window: UIWindow?
         var startedAt: Double?
         var previousCallback: Double?
-        var rows: [[Int]] = []
+        var rows: [FrameSample] = []
         var state = "warming"
 
         init(id: String, connection: String, revision: Int, duration: Double, window: UIWindow) {
@@ -79,7 +85,7 @@ final class SwiftSimFrameRecorder: NSObject {
         }
         var result: [String: Any] = ["success": true, "state": capture.state, "trace_id": id]
         if capture.state == "complete" {
-            result["samples"] = capture.rows
+            result["samples"] = capture.rows.map { [$0.elapsedUs, $0.deltaUs, $0.budgetUs] }
             self.capture = nil
         }
         return result
@@ -103,8 +109,11 @@ final class SwiftSimFrameRecorder: NSObject {
                 finish("interrupted")
                 return
             }
-            let us: (Double) -> Int = { Int(($0 * 1_000_000).rounded()) }
-            capture.rows.append([us(now - start), us(now - previous), us(budget)])
+            capture.rows.append(FrameSample(
+                elapsedUs: Int(((now - start) * 1_000_000).rounded()),
+                deltaUs: Int(((now - previous) * 1_000_000).rounded()),
+                budgetUs: Int((budget * 1_000_000).rounded())
+            ))
             // Include the callback spanning the end of the requested window.
             if now >= start + capture.duration { finish("complete"); return }
         } else if now >= capture.armDeadline {

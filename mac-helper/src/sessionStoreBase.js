@@ -41,6 +41,7 @@ export class SessionStore {
     this.lockPath = `${path}.lock`;
     this.sessions = new Map();
     this.stateError = null;
+    this._readCache = null;
     this.load();
   }
 
@@ -113,10 +114,21 @@ export class SessionStore {
   }
 
   get(sessionId) {
-    const sessions = this.readCurrentState();
-    this.sessions = sessions;
-    const session = sessions.get(sessionId);
+    let session;
+    try {
+      session = this.readSessionUnlocked(sessionId);
+      this.stateError = null;
+    } catch (error) {
+      this.stateError = error;
+      throw error;
+    }
     return session ? sessionCopy(session) : undefined;
+  }
+
+  readSessionUnlocked(sessionId) {
+    const sessions = this.readStateUnlocked();
+    this.sessions = sessions;
+    return sessions.get(sessionId);
   }
 
   list() {
@@ -186,16 +198,43 @@ export class SessionStore {
   }
 
   readStateUnlocked() {
+    let stats;
+    try {
+      stats = statSync(this.path);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        this._readCache = null;
+        return new Map();
+      }
+      throw sessionStateError(this.path, error);
+    }
+    try {
+      if ((stats.mode & 0o077) !== 0) {
+        chmodSync(this.path, 0o600);
+        stats = statSync(this.path);
+      }
+    } catch (error) {
+      throw sessionStateError(this.path, error);
+    }
+    const cached = this._readCache;
+    if (
+      cached &&
+      cached.dev === stats.dev &&
+      cached.ino === stats.ino &&
+      cached.size === stats.size &&
+      cached.mtimeMs === stats.mtimeMs &&
+      cached.ctimeMs === stats.ctimeMs
+    ) {
+      return new Map(cached.sessions);
+    }
     let raw;
     try {
       raw = readFileSync(this.path, "utf8");
     } catch (error) {
-      if (error?.code === "ENOENT") return new Map();
-      throw sessionStateError(this.path, error);
-    }
-    try {
-      if ((statSync(this.path).mode & 0o077) !== 0) chmodSync(this.path, 0o600);
-    } catch (error) {
+      if (error?.code === "ENOENT") {
+        this._readCache = null;
+        return new Map();
+      }
       throw sessionStateError(this.path, error);
     }
     let parsed;
@@ -214,7 +253,7 @@ export class SessionStore {
       } catch (error) {
         throw sessionStateError(this.path, error);
       }
-      const session = normalizeSession(candidate);
+      const session = normalizeSession(candidate, true);
       if (sessions.has(session.id)) {
         throw sessionStateError(
           this.path,
@@ -223,7 +262,15 @@ export class SessionStore {
       }
       sessions.set(session.id, session);
     }
-    return sessions;
+    this._readCache = {
+      dev: stats.dev,
+      ino: stats.ino,
+      size: stats.size,
+      mtimeMs: stats.mtimeMs,
+      ctimeMs: stats.ctimeMs,
+      sessions,
+    };
+    return new Map(sessions);
   }
 
   readCurrentState() {
@@ -252,6 +299,7 @@ export class SessionStore {
         flag: "wx",
       });
       renameSync(temporaryPath, this.path);
+      this._readCache = null;
     } catch (error) {
       try {
         rmSync(temporaryPath, { force: true });
@@ -398,9 +446,13 @@ function requireStoredString(value, field, { optional = false, nonempty = false 
   }
 }
 
-function normalizeSession(value) {
+function normalizeSession(value, owned = false) {
   const session =
-    value && typeof value === "object" && !Array.isArray(value) ? structuredClone(value) : {};
+    value && typeof value === "object" && !Array.isArray(value)
+      ? owned
+        ? value
+        : structuredClone(value)
+      : {};
   session.id = typeof session.id === "string" ? session.id : "";
   session.revision = Math.max(
     0,

@@ -439,6 +439,18 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
       buildCompanionLinks(session, session.remoteBaseUrl),
     ),
   });
+  let cachedTestingRequestsPromise = null;
+  let cachedTestingRoutesPromise = null;
+  const getTestingRoutes = () =>
+    (cachedTestingRoutesPromise ||= import("../optional/app-control/requests.js").catch((err) => {
+      cachedTestingRoutesPromise = null;
+      throw err;
+    }));
+  const getTestingService = () =>
+    (cachedTestingRequestsPromise ||= testingRequests().catch((err) => {
+      cachedTestingRequestsPromise = null;
+      throw err;
+    }));
   const requestListener = async (req, res) => {
     try {
       const url = new URL(req.url || "/", `http://${req.headers.host}`);
@@ -449,9 +461,12 @@ async function serve({ host, port, deviceBuildsOnly = false }) {
 
       if (url.pathname.startsWith("/api/app-testing/")) {
         if (!pairingTokenMatches(req, url)) return badRequest(res, 401, "Connect the paired Mac to use app testing.");
-        const { handleTestingRequestRoutes } = await import("../optional/app-control/requests.js");
+        const [{ handleTestingRequestRoutes }, service] = await Promise.all([
+          getTestingRoutes(),
+          getTestingService(),
+        ]);
         await handleTestingRequestRoutes({ req, res, url, authorize: pairingTokenMatches,
-          service: await testingRequests(), privateHelper: !deviceBuildsOnly,
+          service, privateHelper: !deviceBuildsOnly,
           installationId: () => pairingStore.current().installationID });
         return;
       }

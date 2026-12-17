@@ -114,27 +114,27 @@ export function createSetupStatusService(dependencies) {
   }
 
   async function inspectTailscaleBackends() {
-    /** @type {TailscaleProbe[]} */
-    const probes = [];
-    for (const candidate of tailscaleCandidates()) {
-      const result = await runTailscaleCandidate(candidate, ["status", "--json"]);
-      /** @type {TailscaleStatusPayload | undefined} */
-      let parsed;
-      let parseError = "";
-      if (!result.error) {
-        try {
-          parsed = /** @type {TailscaleStatusPayload} */ (JSON.parse(result.stdout));
-        } catch (error) {
-          parseError = error instanceof Error ? error.message : String(error);
+    const probes = await Promise.all(
+      tailscaleCandidates().map(async (candidate) => {
+        const result = await runTailscaleCandidate(candidate, ["status", "--json"]);
+        /** @type {TailscaleStatusPayload | undefined} */
+        let parsed;
+        let parseError = "";
+        if (!result.error) {
+          try {
+            parsed = /** @type {TailscaleStatusPayload} */ (JSON.parse(result.stdout));
+          } catch (error) {
+            parseError = error instanceof Error ? error.message : String(error);
+          }
         }
-      }
-      probes.push({
-        candidate,
-        result,
-        ...(parsed ? { parsed } : {}),
-        error: result.error || parseError,
-      });
-    }
+        return /** @type {TailscaleProbe} */ ({
+          candidate,
+          result,
+          ...(parsed ? { parsed } : {}),
+          error: result.error || parseError,
+        });
+      }),
+    );
 
     const preferredMode = dependencies.preferredTailscaleMode();
     const selected = /** @type {TailscaleProbe | undefined} */ (

@@ -22,8 +22,12 @@ export function createDarwinLegacyProcessIdentity({ spawnSync }) {
     throw new TypeError("Darwin legacy process identity requires spawnSync.");
   }
 
+  /** @type {ProcessStartIdentity} */
+  let cachedSelfIdentity = null;
+
   return (pid) => {
     if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+    if (pid === process.pid && cachedSelfIdentity) return cachedSelfIdentity;
 
     let result;
     try {
@@ -37,6 +41,8 @@ export function createDarwinLegacyProcessIdentity({ spawnSync }) {
     const values = /** @type {Record<string, unknown>} */ (result);
     if (values.status !== 0) return null;
     const startToken = String(values.stdout || "").trim();
-    return startToken ? { startToken } : null;
+    const identity = startToken ? { startToken } : null;
+    if (pid === process.pid && identity) cachedSelfIdentity = identity;
+    return identity;
   };
 }

@@ -9,6 +9,7 @@ export class SqlitePairingStateRepository {
   /** @type {SwiftSimSqliteDatabase} */
   #database;
   #readSnapshotStatement;
+  #readCredentialStatement;
   #getCredentialStatement;
   #getInvitationStatement;
   #findInvitationByHashStatement;
@@ -50,6 +51,14 @@ export class SqlitePairingStateRepository {
       claimed_at
     FROM pairing_invitations
     ORDER BY row_kind, id`);
+    this.#readCredentialStatement = database.prepare(`SELECT
+      installation_id,
+      token,
+      mac_name,
+      created_at,
+      updated_at
+    FROM pairing_credentials
+    WHERE singleton = 1`);
     this.#getCredentialStatement = database.prepare(`SELECT
       installation_id,
       token,
@@ -135,6 +144,12 @@ export class SqlitePairingStateRepository {
         insertInvitation(this.#insertInvitationStatement, invitation);
       }
     });
+  }
+
+  /** @returns {PairingCredentialRecord | null} */
+  readCredential() {
+    const row = this.#readCredentialStatement.get();
+    return row ? mapCredentialRow(row) : null;
   }
 
   /** @param {string} installationID @returns {PairingCredentialRecord | null} */

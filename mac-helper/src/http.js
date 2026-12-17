@@ -25,7 +25,7 @@ export async function readJson(req, { maxBytes = DEFAULT_MAX_JSON_BYTES } = {}) 
     }
     chunks.push(buffer);
   }
-  const body = Buffer.concat(chunks, received).toString("utf8");
+  const body = (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, received)).toString("utf8");
   if (!body.trim()) return {};
   const parsed = JSON.parse(body);
   if (sessionRequestContext) {
@@ -37,7 +37,7 @@ export async function readJson(req, { maxBytes = DEFAULT_MAX_JSON_BYTES } = {}) 
 }
 
 export function json(res, status, body) {
-  const payload = JSON.stringify(body, null, 2);
+  const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",

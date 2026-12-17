@@ -65,7 +65,7 @@ export function createTestingRequests({
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       const build = candidates[0];
       if (!build) throw Error("Use an app already connected to Swift Sim.");
-      const registered = notificationStore.snapshot();
+      const registered = notificationStore.peek ? notificationStore.peek() : notificationStore.snapshot();
       const devices = registered.devices.filter(
         (device) =>
           device.epoch === scope.epoch &&

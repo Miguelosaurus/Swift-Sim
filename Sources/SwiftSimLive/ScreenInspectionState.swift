@@ -30,17 +30,39 @@ struct SwiftSimScreenInspection: Codable {
     static let coverageNote = "On-screen candidates from public accessibility and UIKit APIs; custom drawing and some SwiftUI content may be absent. Frames use app-window points. Visibility is geometric, not proof of hittability. No source-file mapping."
 
     func dictionary() -> [String: Any]? {
-        var limited = self
-        while let data = try? JSONEncoder().encode(limited) {
-            if data.count <= Self.maxBytes { return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }
-            guard !limited.elements.isEmpty else { return nil }
-            let remaining = Array(limited.elements.dropLast())
-            limited = .init(schemaVersion: schemaVersion, capturedAt: capturedAt, revision: revision,
-                width: width, height: height, elements: remaining, truncated: true,
-                selectedElement: remaining.contains(where: { $0.id == selectedElement }) ? selectedElement : nil,
-                coverage: coverage)
+        let encoder = JSONEncoder()
+        func encode(count: Int, truncated: Bool) -> Data? {
+            let slice = count == elements.count ? elements : Array(elements.prefix(count))
+            let keepSelection = selectedElement.flatMap { target in
+                slice.contains(where: { $0.id == target }) ? target : nil
+            }
+            let candidate = SwiftSimScreenInspection(
+                schemaVersion: schemaVersion, capturedAt: capturedAt, revision: revision,
+                width: width, height: height, elements: slice, truncated: truncated,
+                selectedElement: keepSelection, coverage: coverage
+            )
+            return try? encoder.encode(candidate)
         }
-        return nil
+        guard let full = encode(count: elements.count, truncated: truncated) else { return nil }
+        if full.count <= Self.maxBytes {
+            return (try? JSONSerialization.jsonObject(with: full)) as? [String: Any]
+        }
+        guard !elements.isEmpty else { return nil }
+        var low = 0
+        var high = elements.count - 1
+        var best: Data?
+        while low <= high {
+            let mid = low + (high - low) / 2
+            guard let data = encode(count: mid, truncated: true) else { return nil }
+            if data.count <= Self.maxBytes {
+                best = data
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        guard let best else { return nil }
+        return (try? JSONSerialization.jsonObject(with: best)) as? [String: Any]
     }
 
     static func clippedFrame(_ rect: CGRect, inside visible: CGRect) -> [Double]? {

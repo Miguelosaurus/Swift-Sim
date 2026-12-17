@@ -29,11 +29,17 @@ struct InstrumentInput: Decodable {
     let lowerConstants: Bool?
 }
 
+func newlineCount(_ text: String) -> Int {
+    var count = 0
+    for byte in text.utf8 where byte == 10 { count += 1 }
+    return count
+}
+
 func statefulBody(_ statements: CodeBlockItemListSyntax, lineCount: Int) -> AccessorBlockSyntax {
     // The local builder preserves the original result-builder/explicit-return
     // semantics. AnyView fixes the installed ABI before any patch is compiled.
     let inner = statements.description
-    let padding = String(repeating: "\n", count: max(0, lineCount - inner.filter { $0 == "\n" }.count))
+    let padding = String(repeating: "\n", count: max(0, lineCount - newlineCount(inner)))
     let text = "{ @SwiftUI.ViewBuilder func __swiftSimBuildBody() -> some SwiftUI.View {\(inner)\(padding)}; return SwiftUI.AnyView(__swiftSimBuildBody()) }"
     let tree = Parser.parse(source: "var body: SwiftUI.AnyView \(text)")
     return tree.statements.first!.item.as(VariableDeclSyntax.self)!.bindings.first!.accessorBlock!
@@ -222,34 +228,49 @@ final class ConstantLowering: SyntaxVisitor {
     }
 }
 // Returns the lowered text and the lowered keys. Line count is preserved.
-func lowerConstants(_ source: String, policy: ConstantPolicy, only: Set<String>? = nil) -> (source: String, keys: [String]) {
-    if only?.isEmpty == true { return (source, []) }
-    let tree = Parser.parse(source: source)
-    guard !tree.hasError else { return (source, []) }
-    let lowering = ConstantLowering(policy: policy, only: only); lowering.walk(tree)
+func lowerConstants(_ source: String, tree: SourceFileSyntax? = nil, policy: ConstantPolicy, only: Set<String>? = nil) -> (source: String, tree: SourceFileSyntax?, keys: [String]) {
+    if only?.isEmpty == true { return (source, tree, []) }
+    let parsed = tree ?? Parser.parse(source: source)
+    guard !parsed.hasError else { return (source, parsed, []) }
+    let lowering = ConstantLowering(policy: policy, only: only); lowering.walk(parsed)
+    guard !lowering.edits.isEmpty else { return (source, parsed, []) }
     var bytes = Array(source.utf8)
     for edit in lowering.edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
         bytes.replaceSubrange(edit.range, with: Array(edit.text.utf8))
     }
     let lowered = String(decoding: bytes, as: UTF8.self)
-    guard lowered.filter({ $0 == "\n" }).count == source.filter({ $0 == "\n" }).count,
-          !Parser.parse(source: lowered).hasError else { return (source, []) }
-    return (lowered, lowering.keys)
+    guard newlineCount(lowered) == newlineCount(source) else { return (source, parsed, []) }
+    let loweredTree = Parser.parse(source: lowered)
+    guard !loweredTree.hasError else { return (source, parsed, []) }
+    return (lowered, loweredTree, lowering.keys)
 }
 
 func instrument(_ input: InstrumentInput) throws -> [String: Any] {
     guard input.files.count <= 2048 else { throw Failure(description: "instrumentation file limit") }
     var result: [[String: Any]] = []
-    let policy = ConstantPolicy(shadowing: input.files.map { Parser.parse(source: $0.source) })
-    for file in input.files {
-        let (lowered, constants) = input.lowerConstants == false ? (file.source, []) : lowerConstants(file.source, policy: policy)
-        let tree = Parser.parse(source: lowered)
+    let parsedFiles = input.files.map { Parser.parse(source: $0.source) }
+    let policy = ConstantPolicy(shadowing: parsedFiles)
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes]
+    for (index, file) in input.files.enumerated() {
+        let initialTree = parsedFiles[index]
+        guard !initialTree.hasError else { continue }
+        let lowered: String
+        let tree: SourceFileSyntax
+        let constants: [String]
+        if input.lowerConstants == false {
+            lowered = file.source; tree = initialTree; constants = []
+        } else {
+            let outcome = lowerConstants(file.source, tree: initialTree, policy: policy)
+            lowered = outcome.source
+            tree = outcome.tree ?? initialTree
+            constants = outcome.keys
+        }
         guard !tree.hasError else { continue }
         let rewrite = StatefulInstrumenter()
-        let output = rewrite.rewrite(tree).description
+        let rewritten = rewrite.rewrite(tree)
         if !rewrite.wrapped.isEmpty || !constants.isEmpty {
-            guard output.filter({ $0 == "\n" }).count == file.source.filter({ $0 == "\n" }).count else { continue }
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes]
+            let output = rewrite.wrapped.isEmpty ? lowered : rewritten.description
+            guard newlineCount(output) == newlineCount(file.source) else { continue }
             let filename = String(data: try encoder.encode(file.path), encoding: .utf8)!
             // Constant-only files gain no imports: name resolution stays unchanged.
             let imports = rewrite.wrapped.isEmpty ? "" : "import SwiftSimLive\nimport SwiftUI\n"
@@ -275,6 +296,7 @@ struct Member {
     let kind: String
     let accessors: [String]
     let isStatic: Bool
+    let sourceNode: Syntax
 }
 struct Failure: Error, CustomStringConvertible { let description: String }
 func tokens(_ node: some SyntaxProtocol) -> String {
@@ -317,9 +339,17 @@ final class Inventory: SyntaxVisitor {
     private var line = 0
     let fileIndex: Int
     let generation: String
-    init(_ source: String, fileIndex: Int, generation: String) {
-        newlines = source.utf8.enumerated().compactMap { $0.element == 10 ? $0.offset : nil }
-        self.fileIndex = fileIndex; self.generation = generation
+    let buildReplacements: Bool
+    init(_ source: String, fileIndex: Int, generation: String, buildReplacements: Bool = true) {
+        var lineOffsets: [Int] = []
+        lineOffsets.reserveCapacity(max(16, source.utf8.count / 40))
+        var offset = 0
+        for byte in source.utf8 {
+            if byte == 10 { lineOffsets.append(offset) }
+            offset += 1
+        }
+        newlines = lineOffsets
+        self.fileIndex = fileIndex; self.generation = generation; self.buildReplacements = buildReplacements
         super.init(viewMode: .sourceAccurate)
     }
     func push(_ name: String) { owners.append(name) }
@@ -356,19 +386,26 @@ final class Inventory: SyntaxVisitor {
             contextAttributes: extensionAttributes.joined(separator: "\n"),
             declaration: signature, body: tokens(body), lower: body.position.utf8Offset,
             upper: body.endPosition.utf8Offset, line: line + 1, target: target, replacement: replacement,
-            replacementName: replacementName, kind: kind, accessors: accessors, isStatic: isStatic))
+            replacementName: replacementName, kind: kind, accessors: accessors, isStatic: isStatic, sourceNode: Syntax(node)))
     }
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         guard let body = node.body else { return .skipChildren }
         var declaration = node
         declaration.body = nil
-        var replacement = node
-        replacement.modifiers = clean(node.modifiers)
-        replacement.name = .identifier("__swiftSim_full_g\(generation)_f\(fileIndex)_\(members.count)")
+        let replacementName = "__swiftSim_full_g\(generation)_f\(fileIndex)_\(members.count)"
+        let replacementText: String
+        if buildReplacements {
+            var replacement = node
+            replacement.modifiers = clean(node.modifiers)
+            replacement.name = .identifier(replacementName)
+            replacementText = replacement.trimmedDescription
+        } else {
+            replacementText = ""
+        }
         let labels = node.signature.parameterClause.parameters.map { $0.firstName.text + ":" }.joined()
         append(node: node, body: body, target: node.name.text + "(" + labels + ")",
-               signature: tokens(declaration), replacement: replacement.trimmedDescription,
-               replacementName: replacement.name.text, isStatic: node.modifiers.contains { ["static", "class"].contains($0.name.text) })
+               signature: tokens(declaration), replacement: replacementText,
+               replacementName: replacementName, isStatic: node.modifiers.contains { ["static", "class"].contains($0.name.text) })
         return .skipChildren
     }
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -380,19 +417,25 @@ final class Inventory: SyntaxVisitor {
     override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
         guard let body = node.accessorBlock, let requirements = accessorRequirements(body) else { return .skipChildren }
         var declaration = node; declaration.accessorBlock = nil
-        var replacement = node; replacement.modifiers = clean(node.modifiers)
         // Same-signature replacement subscripts compile without a TX record.
         // Distinct external labels make this a real replacement declaration;
         // preserve each original internal name and target its effective label.
         let labels = node.parameterClause.parameters.map { $0.secondName == nil ? "_:" : $0.firstName.text + ":" }.joined()
-        replacement.parameterClause.parameters = FunctionParameterListSyntax(node.parameterClause.parameters.enumerated().map { index, parameter in
-            var renamed = parameter
-            renamed.secondName = .identifier(parameter.secondName?.text ?? parameter.firstName.text)
-            renamed.firstName = .identifier("__swiftSim_label_g\(generation)_f\(fileIndex)_\(members.count)_\(index)", trailingTrivia: .space)
-            return renamed
-        })
+        let replacementText: String
+        if buildReplacements {
+            var replacement = node; replacement.modifiers = clean(node.modifiers)
+            replacement.parameterClause.parameters = FunctionParameterListSyntax(node.parameterClause.parameters.enumerated().map { index, parameter in
+                var renamed = parameter
+                renamed.secondName = .identifier(parameter.secondName?.text ?? parameter.firstName.text)
+                renamed.firstName = .identifier("__swiftSim_label_g\(generation)_f\(fileIndex)_\(members.count)_\(index)", trailingTrivia: .space)
+                return renamed
+            })
+            replacementText = replacement.trimmedDescription
+        } else {
+            replacementText = ""
+        }
         append(node: node, body: body, target: "subscript(" + labels + ")",
-               signature: tokens(declaration) + " accessor-shape " + accessorSurface(body), replacement: replacement.trimmedDescription,
+               signature: tokens(declaration) + " accessor-shape " + accessorSurface(body), replacement: replacementText,
                replacementName: "__swiftSim_label_g\(generation)_f\(fileIndex)_\(members.count)_0", kind: "subscript", accessors: requirements,
                isStatic: node.modifiers.contains { ["static", "class"].contains($0.name.text) })
         return .skipChildren
@@ -406,12 +449,19 @@ final class Inventory: SyntaxVisitor {
            accessors.contains(where: { ["willSet", "didSet"].contains($0.accessorSpecifier.text) }) { return .skipChildren }
         var declaration = node; var cleared = binding; cleared.accessorBlock = nil
         declaration.bindings = PatternBindingListSyntax([cleared])
-        var replacement = node; replacement.modifiers = clean(node.modifiers)
-        var renamed = binding; renamed.pattern = PatternSyntax(IdentifierPatternSyntax(identifier: .identifier("__swiftSim_full_g\(generation)_f\(fileIndex)_\(members.count)")))
-        replacement.bindings = PatternBindingListSyntax([renamed])
+        let replacementName = "__swiftSim_full_g\(generation)_f\(fileIndex)_\(members.count)"
+        let replacementText: String
+        if buildReplacements {
+            var replacement = node; replacement.modifiers = clean(node.modifiers)
+            var renamed = binding; renamed.pattern = PatternSyntax(IdentifierPatternSyntax(identifier: .identifier(replacementName)))
+            replacement.bindings = PatternBindingListSyntax([renamed])
+            replacementText = replacement.trimmedDescription
+        } else {
+            replacementText = ""
+        }
         append(node: node, body: body, target: pattern.identifier.text,
-               signature: tokens(declaration) + " accessor-shape " + accessorSurface(body), replacement: replacement.trimmedDescription,
-               replacementName: "__swiftSim_full_g\(generation)_f\(fileIndex)_\(members.count)", kind: "property", accessors: requirements,
+               signature: tokens(declaration) + " accessor-shape " + accessorSurface(body), replacement: replacementText,
+               replacementName: replacementName, kind: "property", accessors: requirements,
                isStatic: node.modifiers.contains { ["static", "class"].contains($0.name.text) })
         return .skipChildren
     }
@@ -1171,13 +1221,33 @@ final class StructureFacts: SyntaxVisitor {
         return .skipChildren
     }
 }
-func availabilityConditions(_ tree: SourceFileSyntax) -> [String] {
-    final class Conditions: SyntaxVisitor {
-        var values: [String] = []
-        init() { super.init(viewMode: .sourceAccurate) }
-        override func visit(_ n: AvailabilityConditionSyntax) -> SyntaxVisitorContinueKind { values.append(tokens(n)); return .skipChildren }
+final class ClassificationPreflight: SyntaxVisitor {
+    var hasMacroOrReplacement = false
+    var availability: [String] = []
+    init() { super.init(viewMode: .sourceAccurate) }
+    override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind { hasMacroOrReplacement = true; return .skipChildren }
+    override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
+        if node.attributeName.trimmedDescription == "_dynamicReplacement" { hasMacroOrReplacement = true }
+        return .visitChildren
     }
-    let conditions = Conditions(); conditions.walk(tree); return conditions.values
+    override func visit(_ node: AvailabilityConditionSyntax) -> SyntaxVisitorContinueKind {
+        availability.append(tokens(node))
+        return .skipChildren
+    }
+}
+final class ChangedBodyCheck: SyntaxVisitor {
+    var hasLocalType = false
+    var hasSourceContext = false
+    init() { super.init(viewMode: .sourceAccurate) }
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { hasLocalType = true; return .skipChildren }
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { hasLocalType = true; return .skipChildren }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { hasLocalType = true; return .skipChildren }
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { hasLocalType = true; return .skipChildren }
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind { hasLocalType = true; return .skipChildren }
+    override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
+        if !["selector", "keyPath"].contains(node.macroName.text) { hasSourceContext = true }
+        return .visitChildren
+    }
 }
 func classifyFile(before beforeSource: String, after afterSource: String) -> [String: Any] {
     func rebuild(_ code: String, _ reason: String, _ category: String = "unsupported-live-edit", member: String? = nil, line: Int? = nil) -> [String: Any] {
@@ -1189,30 +1259,34 @@ func classifyFile(before beforeSource: String, after afterSource: String) -> [St
     if beforeSource == afterSource { return ["route": "no-change", "reasonCode": "NO_CHANGE", "reason": "The Swift source is unchanged."] }
     let before = Parser.parse(source: beforeSource), after = Parser.parse(source: afterSource)
     guard !before.hasError, !after.hasError else { return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "Incomplete Swift syntax requires a rebuild.") }
-    for tree in [before, after] {
-        let check = ExplicitReplacementOrMacroDecl(); check.walk(tree)
-        if check.found { return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "Macro declarations and explicit dynamic replacement require a rebuild.") }
+    let beforePreflight = ClassificationPreflight(); beforePreflight.walk(before)
+    if beforePreflight.hasMacroOrReplacement {
+        return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "Macro declarations and explicit dynamic replacement require a rebuild.")
+    }
+    let afterPreflight = ClassificationPreflight(); afterPreflight.walk(after)
+    if afterPreflight.hasMacroOrReplacement {
+        return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "Macro declarations and explicit dynamic replacement require a rebuild.")
     }
     // Policy kept from the reviewed classifier: runtime availability is a rebuild
     // boundary even inside bodies, until physical replacement evidence exists.
-    if availabilityConditions(before) != availabilityConditions(after) {
+    if beforePreflight.availability != afterPreflight.availability {
         return rebuild("DECLARATION_CHANGED", "A conditional-compilation or availability condition changed.")
     }
     let generation = String(repeating: "0", count: 32)
-    let old = Inventory(beforeSource, fileIndex: 0, generation: generation), new = Inventory(afterSource, fileIndex: 0, generation: generation)
+    let old = Inventory(beforeSource, fileIndex: 0, generation: generation, buildReplacements: false)
+    let new = Inventory(afterSource, fileIndex: 0, generation: generation, buildReplacements: false)
     old.walk(before); new.walk(after)
     let oldKeys = old.members.map(\.key), newKeys = new.members.map(\.key)
-    if surface(before, inventory: old) == surface(after, inventory: new), Set(oldKeys) == Set(newKeys),
-       Set(oldKeys).count == oldKeys.count, Set(newKeys).count == newKeys.count {
+    let oldKeySet = Set(oldKeys), newKeySet = Set(newKeys)
+    if oldKeySet.count == oldKeys.count, newKeySet.count == newKeys.count, oldKeySet == newKeySet,
+       surface(before, inventory: old) == surface(after, inventory: new) {
         let previous = Dictionary(uniqueKeysWithValues: old.members.map { ($0.key, $0) })
         let changed = new.members.filter { previous[$0.key]?.body != $0.body }
         if changed.isEmpty { return ["route": "no-change", "reasonCode": "NO_CHANGE", "reason": "Only comments or formatting changed."] }
         for member in changed {
-            let body = Parser.parse(source: member.replacement)
-            let locals = LocalTypes(); locals.walk(body)
-            if locals.found { return rebuild("DECLARATION_CHANGED", "A changed body declares a local type.", member: member.target, line: member.line) }
-            let context = SourceContextExpressions(); context.walk(body)
-            if context.found { return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "A changed body uses a macro or source-location expression.", member: member.target, line: member.line) }
+            let check = ChangedBodyCheck(); check.walk(member.sourceNode)
+            if check.hasLocalType { return rebuild("DECLARATION_CHANGED", "A changed body declares a local type.", member: member.target, line: member.line) }
+            if check.hasSourceContext { return rebuild("MACRO_OR_EXPLICIT_REPLACEMENT", "A changed body uses a macro or source-location expression.", member: member.target, line: member.line) }
         }
         return ["route": "hot-reload", "reasonCode": "IMPLEMENTATION_ONLY", "reason": "Only implementation bodies or literal values changed."]
     }
@@ -1226,7 +1300,7 @@ func classifyFile(before beforeSource: String, after afterSource: String) -> [St
     if was.stored.count > now.stored.count {
         return rebuild("STORED_PROPERTY_CHANGED", "A stored property or its initializer changed.", "installed-structure", member: was.stored[now.stored.count].member)
     }
-    if let changed = new.members.first(where: { !Set(oldKeys).contains($0.key) }) ?? old.members.first(where: { !Set(newKeys).contains($0.key) }) {
+    if let changed = new.members.first(where: { !oldKeySet.contains($0.key) }) ?? old.members.first(where: { !newKeySet.contains($0.key) }) {
         // Same owner and base name on both sides: an installed callable changed shape.
         let base = { (member: Member) in member.owner + "." + (member.target.split(separator: "(").first.map(String.init) ?? member.target) }
         let existing = old.members.contains { base($0) == base(changed) } && new.members.contains { base($0) == base(changed) }
@@ -1250,7 +1324,7 @@ do {
         ? try instrument(JSONDecoder().decode(InstrumentInput.self, from: data))
         : mode == ["--classify-v1"] ? try classify(JSONDecoder().decode(ClassifyInput.self, from: data))
         : try generate(JSONDecoder().decode(Input.self, from: data))
-    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]))
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
     print()
 } catch {
     FileHandle.standardError.write(Data("full-callable generator rejected: \(error)\n".utf8)); exit(1)

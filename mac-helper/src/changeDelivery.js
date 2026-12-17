@@ -63,7 +63,13 @@ function resolveBeforeSources(files, { manifest, scope, queue }, now) {
   return files.map(file => {
     if (file.beforeSource !== undefined || file.beforePath) return file;
     const path = resolve(file.path || file.afterPath);
-    const pending = history.flatMap(record => record.files).findLast(item => item.path === path);
+    let pending;
+    for (let i = history.length - 1; i >= 0 && !pending; i -= 1) {
+      const recordFiles = history[i].files;
+      for (let j = recordFiles.length - 1; j >= 0; j -= 1) {
+        if (recordFiles[j].path === path) { pending = recordFiles[j]; break; }
+      }
+    }
     const latest = pending || desired?.files.find(item => item.path === path);
     if (latest) return { ...file, beforeSource: latest.afterSource };
     const hash = manifest.sourceBaselines?.[path];

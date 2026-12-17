@@ -6,6 +6,7 @@ import {
   createReadStream,
   copyFileSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdtempSync,
   mkdirSync,
@@ -13,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -28,7 +30,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { withLiveEngineLifecycleLock } from "./liveEngineLifecycleLock.js";
 import { abortPendingLiveEngine, readPublishedLiveEngineRecord, kernelProcessIdentity } from "./liveEngineOwnershipPreload.js";
 import { buildLiveSessionDescriptor, canonicalProjectPath, publishLiveSessionDescriptor, readLiveSessionDescriptor } from "./liveSessionDescriptor.js";
-import { machoUUID, normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
+import { machoUUIDFromReader, normalizedLiveBinaryIdentity } from "./liveBinaryIdentity.js";
 import { ensureDirectoryModeSync, NodeAtomicFileStore } from "./infrastructure/nodeAtomicFileStore.js";
 import { NodeCommandRunner } from "./infrastructure/nodeCommandRunner.js";
 import { fileURLToPath } from "node:url";
@@ -152,7 +154,7 @@ export function classifyEditSet({ files = [], allowAdditive = false, additiveOpt
     throw new Error("Pass a nonempty edit set.");
   }
 
-  const changes = files.map((file) => classifyEditFile(file));
+  const changes = files.map((file) => classifyEditFile(file, { shortCircuitUnchanged: !compiler }));
   // Swift pairs are classified together by the same SwiftSyntax rule the patch compiler uses.
   const pending = changes.flatMap((change, index) => change.swift ? [index] : []);
   if (pending.length) {
@@ -214,7 +216,7 @@ export function classifyPrivateAdditiveEditSet(files, { manifest: suppliedManife
       afterSource: file.afterSource ?? (file.status === "removed" && !file.afterPath ? "" : readFileSync(file.afterPath, "utf8")) }));
     const projected = queue.compilationPreview({ binaryIdentity, files: deltas });
     const { snapshots, reference } = additiveSnapshots(projected, manifest, { baselineForFile, queue, binaryIdentity });
-    const fullCompiler = compiler || createFullCallableCompiler({ runner: new NodeCommandRunner({ spawn, spawnSync }), cacheRoot: join(LIVE_ROOT, "compiler-cache") });
+    const fullCompiler = swiftClassifier(compiler);
     let addedStateBodies, statefulConstants;
     try { ({ bodies: addedStateBodies, constants: statefulConstants } = statefulBodyIndex(manifest.stateful, reference.moduleName)); }
     catch { throw registrationError("FULL_CALLABLE_STATEFUL_ABI_INVALID", "The captured state-preserving view ABI could not be verified. No patch or signed build was started."); }
@@ -305,7 +307,7 @@ function generateAdditive(compiler, input, originals) {
   return compiler.generate({ ...input, allowSharedAdditive: true, allowStatefulAdditive: true, allowAddedState: true, moduleSources: originals() });
 }
 
-function classifyEditFile(file = {}) {
+function classifyEditFile(file = {}, { shortCircuitUnchanged = false } = {}) {
   const path = String(file.path || file.afterPath || file.beforePath || "");
   const kind = String(file.kind || (extname(path).toLowerCase() === ".swift" ? "swift" : "other"))
     .toLowerCase();
@@ -339,11 +341,17 @@ function classifyEditFile(file = {}) {
 
   const before = file.beforeSource ?? requiredSwiftSource(file.beforePath, "before");
   const after = file.afterSource ?? requiredSwiftSource(file.afterPath, "after");
+  if (shortCircuitUnchanged && before === after && Buffer.byteLength(before) <= 1024 * 1024) {
+    return result("no-change", true, "The Swift source is unchanged.", paths, LIVE_REASON_CODES.NO_CHANGE);
+  }
   // Filled in by classifyEditSet's single batched SwiftSyntax pass.
   return { paths, swift: { path, before, after } };
 }
 
 export function classifySwiftSource(before, after, paths = {}, { compiler } = {}) {
+  if (!compiler && before === after && typeof before === "string" && Buffer.byteLength(before) <= 1024 * 1024) {
+    return result("no-change", true, "The Swift source is unchanged.", paths, LIVE_REASON_CODES.NO_CHANGE);
+  }
   const path = paths.path || paths.afterPath || paths.beforePath || "Source.swift";
   return swiftResult(swiftClassifier(compiler).classify([{ path, before, after }])[0], paths);
 }
@@ -842,9 +850,27 @@ function readBuiltLiveIdentity(appPath) {
   if (!executable || basename(executable) !== executable) throw new Error("The signed Debug app executable is invalid.");
   return normalizedLiveBinaryIdentity({
     bundle_id: String(info.CFBundleIdentifier || ""), bundle_version: String(info.CFBundleShortVersionString || ""), build_number: String(info.CFBundleVersion || ""),
-    executable_uuid: machoUUID(readFileSync(join(appPath, executable))),
-    debug_dylib_uuid: machoUUID(readFileSync(join(appPath, `${executable}.debug.dylib`))),
+    executable_uuid: readMachoUUIDFromFile(join(appPath, executable)),
+    debug_dylib_uuid: readMachoUUIDFromFile(join(appPath, `${executable}.debug.dylib`)),
   });
+}
+
+function readMachoUUIDFromFile(filePath) {
+  const fd = openSync(filePath, "r");
+  try {
+    return machoUUIDFromReader(fstatSync(fd).size, (position, length) => {
+      const buffer = Buffer.allocUnsafe(length);
+      let offset = 0;
+      while (offset < length) {
+        const bytesRead = readSync(fd, buffer, offset, length - offset, position + offset);
+        if (bytesRead <= 0) return buffer.subarray(0, offset);
+        offset += bytesRead;
+      }
+      return buffer;
+    });
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export async function queuedLiveEngineControl(request, options = {}) {
@@ -866,9 +892,15 @@ export function prepareCompleteQueuedLivePatch(record, { artifactRoot = join(LIV
     ? typeof manifest.sourceBaselines?.[file.path] === "string" && createHash("sha256").update(file.installedBaseline ?? file.beforeSource).digest("hex") === manifest.sourceBaselines[file.path]
     : (file.installedBaseline ?? file.beforeSource) === "" && validNewSwiftPath(file.path, manifest, reference));
   if (!baselinesVerified && (hasNewFiles || record.files.some(file => file.installedBaseline !== undefined))) throw completeArtifactError();
-  assertCompleteEditSet(record, { allowAdditive: baselinesVerified });
-  const needsAdditive = baselinesVerified && (hasNewFiles || classifyEditSet({ files: record.files.map(file => ({ ...file, kind: "swift", status: "modified" })) }).route === "rebuild-required"
-    || record.files.some(file => file.installedBaseline !== undefined && classifySwiftSource(file.installedBaseline, file.beforeSource).route === "rebuild-required"));
+  if (!baselinesVerified) assertCompleteEditSet(record, { allowAdditive: false });
+  const baselineDrifts = baselinesVerified
+    ? record.files.filter(file => file.installedBaseline !== undefined && file.installedBaseline !== file.beforeSource)
+    : [];
+  const needsAdditive = baselinesVerified && (hasNewFiles
+    || classifyEditSet({ files: record.files.map(file => ({ ...file, kind: "swift", status: "modified" })) }).route === "rebuild-required"
+    || (baselineDrifts.length > 0 && classifyEditSet({
+      files: baselineDrifts.map(file => ({ path: file.path, kind: "swift", status: "modified", beforeSource: file.installedBaseline, afterSource: file.beforeSource })),
+    }).route === "rebuild-required"));
   const snapshots = needsAdditive ? additiveSnapshots(record.files, manifest).snapshots
     : record.files.map(file => ({ path: file.path, before: file.beforeSource, after: file.afterSource }));
   if (needsAdditive && manifest.compilerContextProtocol !== 2) throw registrationError("LIVE_COMPILER_CONTEXT_UPDATE_REQUIRED", "The original compiler context needs its concurrency-aware metadata update. No patch was compiled.");
@@ -2031,6 +2063,7 @@ function resolveSigningIdentities(projectPath, scheme = "", buildSettings = []) 
 
 function provisioningIdentityForTeam(team, available) {
   if (!team) return "";
+  const teamBytes = Buffer.from(team, "utf8");
   const directories = [
     join(homedir(), "Library", "Developer", "Xcode", "UserData", "Provisioning Profiles"),
     join(homedir(), "Library", "MobileDevice", "Provisioning Profiles"),
@@ -2039,23 +2072,48 @@ function provisioningIdentityForTeam(team, available) {
     if (!existsSync(directory)) continue;
     for (const name of readdirSync(directory)) {
       if (!name.endsWith(".mobileprovision")) continue;
+      const profilePath = join(directory, name);
+      try {
+        if (!readFileSync(profilePath).includes(teamBytes)) continue;
+      } catch {
+        continue;
+      }
       const profile = spawnSync(
         "security",
-        ["cms", "-D", "-i", join(directory, name)],
+        ["cms", "-D", "-i", profilePath],
         { encoding: "utf8" }
       );
       if (profile.status !== 0) continue;
+      const xml = String(profile.stdout || "");
+      const xmlTeamMatch = xml.match(/<key>TeamIdentifier<\/key>\s*<array>\s*<string>([^<]+)<\/string>/);
+      if (xmlTeamMatch) {
+        if (xmlTeamMatch[1].trim() !== team) continue;
+        const certsSection = xml.match(/<key>DeveloperCertificates<\/key>\s*<array>([\s\S]*?)<\/array>/);
+        if (certsSection) {
+          let count = 0;
+          for (const dataMatch of certsSection[1].matchAll(/<data>([\s\S]*?)<\/data>/g)) {
+            if (count >= 10) break;
+            count += 1;
+            const identity = createHash("sha1")
+              .update(Buffer.from(dataMatch[1].replace(/\s+/g, ""), "base64"))
+              .digest("hex")
+              .toUpperCase();
+            if (available.has(identity)) return identity;
+          }
+          continue;
+        }
+      }
       const profileTeam = spawnSync(
         "/usr/bin/plutil",
         ["-extract", "TeamIdentifier.0", "raw", "-"],
-        { encoding: "utf8", input: profile.stdout }
+        { encoding: "utf8", input: xml }
       );
       if (profileTeam.status !== 0 || profileTeam.stdout.trim() !== team) continue;
       for (let index = 0; index < 10; index += 1) {
         const certificate = spawnSync(
           "/usr/bin/plutil",
           ["-extract", `DeveloperCertificates.${index}`, "raw", "-"],
-          { encoding: "utf8", input: profile.stdout }
+          { encoding: "utf8", input: xml }
         );
         if (certificate.status !== 0) break;
         const identity = createHash("sha1")
@@ -2079,7 +2137,7 @@ function discoverTailnet() {
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
     "tailscale",
-  ].filter(Boolean);
+  ].filter((command) => command && (!command.startsWith("/") || existsSync(command)));
 
   for (const command of [...new Set(commands)]) {
     // The regular CLI can spend several seconds waiting for the system daemon

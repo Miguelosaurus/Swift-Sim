@@ -22,12 +22,12 @@ installArtifactCleanupBoundary();
 installLiveEngineOwnershipBoundary();
 installSwiftSimChildRuntimeBoundary();
 
-const { readBuildValidationPreferences } = await import("../src/buildValidation.js");
 const preferencesPath = join(homedir(), ".swift-sim", "preferences.json");
 const args = process.argv.slice(2);
 const command = args[0] || "help";
 
 if (command === "ci-policy") {
+  const { readBuildValidationPreferences } = await import("../src/buildValidation.js");
   const preferences = readBuildValidationPreferences();
   const payload = {
     mode: preferences.buildValidationMode,
@@ -79,6 +79,7 @@ if (command === "recover-delivery") {
 }
 
 async function configureBuildValidation() {
+  const { readBuildValidationPreferences } = await import("../src/buildValidation.js");
   let current;
   try {
     current = readBuildValidationPreferences();

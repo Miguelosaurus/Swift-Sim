@@ -476,4 +476,162 @@ class ControlTests(unittest.TestCase):
         finally:
             release.set();thread.join(timeout=2);timer.join(timeout=2)
 
+    def test_open_without_minutes_honors_phone_approved_lifetime_and_caps_explicit_values(self):
+        self.configure()
+        self.fake.version = c.BOUNDED_VERSION
+        self.fake.caps.extend(['swift_sim_lifetime_v1', 'swift_sim_duration_v1', 'swift_sim_idle_expiry_v1'])
+        self.fake.duration = 3600
+        self.fake.lifetime = 3590
+
+        checked = self.run_control('check')
+        self.assertEqual(checked['runnerDurationMinutes'], 60)
+        self.assertEqual(checked['runnerSecondsRemaining'], 3590)
+
+        # Phone approved 1 hour and open omits --minutes -> gets ~60 min (remaining - 2).
+        opened_full = self.run_control('open', '--app', APP)
+        self.assertEqual(opened_full['expiresInSeconds'], 3588)
+        self.run_control('close', '--session', opened_full['session'], '--keep-runner')
+
+        # Smaller explicit --minutes wins.
+        opened_short = self.run_control('open', '--app', APP, '--minutes', '15')
+        self.assertEqual(opened_short['expiresInSeconds'], 900)
+        self.run_control('close', '--session', opened_short['session'], '--keep-runner')
+
+        # Larger explicit --minutes is capped by the phone's remaining approved lifetime.
+        self.fake.duration = 600
+        self.fake.lifetime = 580
+        opened_capped = self.run_control('open', '--app', APP, '--minutes', '60')
+        self.assertEqual(opened_capped['expiresInSeconds'], 578)
+        self.run_control('close', '--session', opened_capped['session'], '--keep-runner')
+
+        # Old/stock runner reporting no lifetime keeps the 10-minute default.
+        self.fake.version = c.VERSION
+        self.fake.caps = list(CAPS)
+        opened_stock = self.run_control('open', '--app', APP)
+        self.assertEqual(opened_stock['expiresInSeconds'], 600)
+
+    def test_request_ready_reports_actual_runner_duration_when_selection_was_refused(self):
+        request = self.request()
+        audience = '00000000-0000-4000-8000-000000000001'
+        self.fake.duration = 600
+        self.fake.lifetime = 480
+        mismatch = self.run_control('request-ready', '--request', request, '--authority', 'a' * 64,
+                                    '--audience', audience, '--minutes', '60')
+        self.assertEqual(mismatch['outcome'], 'runner-duration-mismatch')
+        self.assertEqual(mismatch['runnerDurationMinutes'], 10)
+        self.assertEqual(mismatch['runnerSecondsRemaining'], 480)
+
+    def test_keep_runner_releases_agent_session_without_stopping_or_renewing_phone_limit(self):
+        request = self.request()
+        scope = ['--authority', 'a' * 64]
+        audience = ['--audience', '00000000-0000-4000-8000-000000000001']
+        self.fake.duration = 3600
+        self.fake.lifetime = 3590
+        self.run_control('request-approve', '--request', request, *scope, *audience, '--minutes', '60')
+        first = self.run_control('open', '--app', APP, '--request', request, *scope)
+        original_end = c.private_read(self.root / 'request.json')['leaseEndsAt']
+        self.fake.calls = []
+
+        released = self.run_control('close', '--session', first['session'], '--keep-runner')
+        self.assertEqual(released['outcome'], 'session-released')
+        self.assertFalse(released['runnerStopped'])
+        self.assertFalse((self.root / 'session.json').exists())
+        # Zero RPCs: neither stop_server nor any timer-renewing call is sent.
+        self.assertEqual(self.fake.calls, [])
+
+        # Re-opening another app with the same approved request is refused.
+        self.code('REQUEST_REQUIRED', lambda: self.run_control('open', '--app', 'dev.other.app', '--request', request, *scope))
+
+        # Re-opening the same approved request reuses the remaining time without extending leaseEndsAt.
+        self.fake.lifetime = 3400
+        reopened = self.run_control('open', '--app', APP, '--request', request, *scope)
+        self.assertEqual(reopened['outcome'], 'session-open')
+        self.assertLessEqual(reopened['expiresInSeconds'], 3398)
+        self.assertEqual(c.private_read(self.root / 'request.json')['leaseEndsAt'], original_end)
+
+        # Release again, then confirm phone Stop (request-cancel) still stops the runner immediately and finally.
+        self.run_control('close', '--session', reopened['session'], '--keep-runner')
+        self.fake.calls = []
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            stopped = self.run_control('request-cancel', '--request', request, *scope, *audience)
+        self.assertEqual(stopped['outcome'], 'request-cancelled')
+        self.assertIn(('config', {'stop_server': True}), self.fake.calls)
+        self.code('APPROVAL_REQUIRED', lambda: self.run_control('open', '--app', APP, '--request', request, *scope))
+
+    def test_keep_runner_is_refused_for_unbounded_or_expired_sessions(self):
+        opened = self.opened()  # Stock unbounded runner (VERSION = 1.98.16)
+        self.code('BOUNDED_SETUP_REQUIRED', lambda: self.run_control('close', '--session', opened['session'], '--keep-runner'))
+        self.assertTrue((self.root / 'session.json').exists())
+
+        # Bounded runner with expired session must close normally, not release.
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            self.run_control('close', '--session', opened['session'])
+        self.fake.version = c.BOUNDED_VERSION
+        self.fake.caps.extend(['swift_sim_lifetime_v1', 'swift_sim_duration_v1', 'swift_sim_idle_expiry_v1'])
+        bounded = self.run_control('open', '--app', APP)
+        session = c.private_read(self.root / 'session.json')
+        session['expiresAt'] = 0
+        c.private_write(self.root / 'session.json', session)
+        self.code('SESSION_REQUIRED', lambda: self.run_control('close', '--session', bounded['session'], '--keep-runner'))
+
+    def test_foreground_errors_report_actual_front_app_lock_state_and_settle_transitions(self):
+        opened = self.opened()
+        self.fake.calls = []
+        self.fake.front = 'com.swiftsim.companion'
+        with self.assertRaises(c.ControlError) as other_app:
+            self.run_control('tap', '--session', opened['session'], '--text', 'Continue')
+        self.assertEqual(other_app.exception.code, 'FOREGROUND_REQUIRED')
+        self.assertEqual(other_app.exception.detail, {
+            'expectedApp': APP, 'foregroundApp': 'com.swiftsim.companion', 'screenLocked': False,
+        })
+        self.assertIn('com.swiftsim.companion', c.foreground_guidance(other_app.exception.detail))
+        self.assertTrue(all(m == 'device_info' for m, _ in self.fake.calls))
+
+        self.fake.front = 'com.apple.springboard'
+        with self.assertRaises(c.ControlError) as springboard:
+            self.run_control('screen', '--session', opened['session'])
+        self.assertIn('com.apple.springboard', c.foreground_guidance(springboard.exception.detail))
+        self.assertIn('system alert', c.foreground_guidance(springboard.exception.detail))
+
+        self.fake.locked = True
+        with self.assertRaises(c.ControlError) as locked:
+            self.run_control('screen', '--session', opened['session'])
+        self.assertTrue(locked.exception.detail['screenLocked'])
+        self.assertIn('locked', c.foreground_guidance(locked.exception.detail))
+
+        # Untrusted/non-identifier foreground_app values are sanitized and never echoed.
+        self.fake.locked = False
+        self.fake.front = 'SECRET token with spaces\nnewline'
+        with self.assertRaises(c.ControlError) as sanitized:
+            self.run_control('screen', '--session', opened['session'])
+        self.assertIsNone(sanitized.exception.detail['foregroundApp'])
+        self.assertNotIn('SECRET', c.foreground_guidance(sanitized.exception.detail))
+
+        # Close session and verify open() reports actual foreground app when launch is blocked.
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            self.run_control('close', '--session', opened['session'])
+        self.fake.front = 'com.apple.springboard'
+        with patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+            blocked = self.run_control('open', '--app', APP)
+        self.assertEqual(blocked['code'], 'APP_CONTROL_FOREGROUND_REQUIRED')
+        self.assertEqual(blocked['foregroundApp'], 'com.apple.springboard')
+        self.assertEqual(blocked['expectedApp'], APP)
+        self.assertIs(blocked['screenLocked'], False)
+        self.assertIn('com.apple.springboard', blocked['guidance'])
+
+        # Clean up blocked session, then verify open() succeeds if app switch settles on 2nd poll.
+        with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
+            self.run_control('close', '--session', blocked['session'])
+        checks = {'n': 0}
+        original_call = self.fake.call
+        def settling_call(method, params=None):
+            if method == 'device_info':
+                checks['n'] += 1
+                self.fake.front = 'com.swiftsim.companion' if checks['n'] == 2 else APP
+            return original_call(method, params)
+        with patch.object(self.fake, 'call', side_effect=settling_call), patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+            settled = self.run_control('open', '--app', APP)
+        self.assertEqual(settled['outcome'], 'session-open')
+        self.assertEqual(settled['app'], APP)
+
 if __name__ == '__main__': unittest.main()

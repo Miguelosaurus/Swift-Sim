@@ -115,10 +115,12 @@ final class SwiftSimDeveloperMenuCoordinator: NSObject, ObservableObject,
         if let feedback, feedback.phase.rank != 3 { closeInspection() }
         self.feedback = feedback
         self.refresh = refresh
-        refreshAllowed = feedback == nil || feedback!.phase.rank == 3
+        let nextRefreshAllowed = feedback == nil || feedback!.phase.rank == 3
+        if refreshAllowed != nextRefreshAllowed { refreshAllowed = nextRefreshAllowed }
         if let feedback {
-            latest = feedback.phase == .refreshed
+            let nextLatest = feedback.phase == .refreshed
                 ? "Hot reload applied · Revision \(feedback.revision ?? 0)" : feedback.phase.title
+            if latest != nextLatest { latest = nextLatest }
         }
         layoutLauncher()
     }

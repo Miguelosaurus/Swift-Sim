@@ -76,19 +76,26 @@ export function createAuthorityRoutedFacade({ router, legacy, sqlite, properties
   const loadLegacy = () => (legacyInstance ??= legacy());
   const loadSqlite = () => (sqliteInstance ??= sqlite());
   const target = Object.freeze({ ...properties });
+  const phase4AuthorityState = () => router.current();
+  /** @type {Map<string | symbol, (...args: unknown[]) => unknown>} */
+  const methodCache = new Map();
   return new Proxy(target, {
     get(fixed, property) {
       if (Object.prototype.hasOwnProperty.call(fixed, property)) {
         return Reflect.get(fixed, property);
       }
-      if (property === "phase4AuthorityState") return () => router.current();
+      if (property === "phase4AuthorityState") return phase4AuthorityState;
       if (property === Symbol.toStringTag) return "Phase4AuthorityRoutedFacade";
-      /** @param {...unknown} args */
-      const routed = (...args) =>
-        router.read({
-          legacy: () => callMethod(loadLegacy(), property, args),
-          sqlite: () => callMethod(loadSqlite(), property, args),
-        });
+      let routed = methodCache.get(property);
+      if (!routed) {
+        /** @param {...unknown} args */
+        routed = (...args) =>
+          router.read({
+            legacy: () => callMethod(loadLegacy(), property, args),
+            sqlite: () => callMethod(loadSqlite(), property, args),
+          });
+        methodCache.set(property, routed);
+      }
       return routed;
     },
   });

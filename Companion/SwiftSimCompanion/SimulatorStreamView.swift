@@ -61,6 +61,11 @@ struct SimulatorStreamView: UIViewRepresentable {
         private var currentMaskURL: URL?
         private var maskTask: URLSessionDataTask?
         private var buffer = Data()
+        private var bufferOffset = 0
+        private var lastReportedFrameSize: CGSize?
+        private var didReportStreaming = false
+        private static let jpegSOI = Data([0xff, 0xd8])
+        private static let jpegEOI = Data([0xff, 0xd9])
         var onTap: ((Double, Double) -> Void)?
         var onGesture: ((SimulatorGestureEvent) -> Void)?
         var onMultiTouch: ((SimulatorMultiTouchEvent) -> Void)?
@@ -78,7 +83,10 @@ struct SimulatorStreamView: UIViewRepresentable {
             currentURL = url
             loadMask(from: maskURL)
             onState?(.connecting)
+            lastReportedFrameSize = nil
+            didReportStreaming = false
             buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
             let configuration = URLSessionConfiguration.default
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.timeoutIntervalForRequest = 7 * 24 * 60 * 60
@@ -111,17 +119,27 @@ struct SimulatorStreamView: UIViewRepresentable {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             buffer.append(data)
+            var latestImageData: Data?
             while let imageData = nextJPEGFrame() {
-                guard let image = UIImage(data: imageData) else { continue }
+                latestImageData = imageData
+            }
+            if let latestImageData, let rawImage = UIImage(data: latestImageData) {
+                let decoded = rawImage.preparingForDisplay() ?? rawImage
+                let size = decoded.size
                 DispatchQueue.main.async { [weak self] in
-                    self?.imageView?.image = image
-                    self?.onFrame?(image.size)
-                    self?.onState?(.streaming)
+                    guard let self else { return }
+                    self.imageView?.image = decoded
+                    if self.lastReportedFrameSize != size {
+                        self.lastReportedFrameSize = size
+                        self.onFrame?(size)
+                    }
+                    if !self.didReportStreaming {
+                        self.didReportStreaming = true
+                        self.onState?(.streaming)
+                    }
                 }
             }
-            if buffer.count > 2_000_000 {
-                buffer.removeAll(keepingCapacity: true)
-            }
+            compactBufferIfNeeded(maxUnreadBytes: 2_000_000)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -182,14 +200,28 @@ struct SimulatorStreamView: UIViewRepresentable {
         }
 
         private func nextJPEGFrame() -> Data? {
-            guard let start = buffer.firstRange(of: Data([0xff, 0xd8]))?.lowerBound,
-                  let endRange = buffer[start...].firstRange(of: Data([0xff, 0xd9])) else {
+            guard bufferOffset < buffer.count else { return nil }
+            let searchStart = buffer.index(buffer.startIndex, offsetBy: bufferOffset)
+            guard let start = buffer[searchStart...].firstRange(of: Self.jpegSOI)?.lowerBound,
+                  let endRange = buffer[start...].firstRange(of: Self.jpegEOI) else {
                 return nil
             }
             let end = endRange.upperBound
-            let imageData = buffer[start..<end]
-            buffer.removeSubrange(0..<end)
-            return Data(imageData)
+            let imageData = Data(buffer[start..<end])
+            bufferOffset = buffer.distance(from: buffer.startIndex, to: end)
+            return imageData
+        }
+
+        private func compactBufferIfNeeded(maxUnreadBytes: Int) {
+            let unread = buffer.count - bufferOffset
+            if unread <= 0 || unread > maxUnreadBytes {
+                buffer.removeAll(keepingCapacity: true)
+                bufferOffset = 0
+            } else if bufferOffset >= 65_536 {
+                let dropEnd = buffer.index(buffer.startIndex, offsetBy: bufferOffset)
+                buffer.removeSubrange(buffer.startIndex..<dropEnd)
+                bufferOffset = 0
+            }
         }
 
         private func imageRect(for image: UIImage, in bounds: CGRect) -> CGRect {
@@ -276,6 +308,7 @@ struct NativeH264StreamView: UIViewRepresentable {
         private var currentMaskURL: URL?
         private var maskTask: URLSessionDataTask?
         private var buffer = Data()
+        private var bufferOffset = 0
         private var formatDescription: CMVideoFormatDescription?
         private var frameIndex: Int64 = 0
         private var videoSize: CGSize?
@@ -286,10 +319,12 @@ struct NativeH264StreamView: UIViewRepresentable {
         }
 
         private var pendingSamples: [QueuedSample] = []
+        private var pendingSampleHead = 0
         private var drainScheduled = false
         private var reconnectScheduled = false
         private var reconnectAttempts = 0
         private var lastPacketAt = Date.distantPast
+        private var lastPacketDispatchTime: CFAbsoluteTime = 0
         private var watchdog: Timer?
         private let maximumPendingSampleCount = 45
         private let maximumDecoderLatency: TimeInterval = 0.75
@@ -329,12 +364,15 @@ struct NativeH264StreamView: UIViewRepresentable {
 
         private func beginConnection(to url: URL, reportConnecting: Bool) {
             buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
             formatDescription = nil
             frameIndex = 0
             didRenderVideo = false
             pendingSamples.removeAll(keepingCapacity: true)
+            pendingSampleHead = 0
             drainScheduled = false
             lastPacketAt = Date()
+            lastPacketDispatchTime = 0
             if reportConnecting { onState?(.connecting) }
 
             let configuration = URLSessionConfiguration.ephemeral
@@ -367,6 +405,9 @@ struct NativeH264StreamView: UIViewRepresentable {
             currentURL = nil
             currentMaskURL = nil
             pendingSamples.removeAll()
+            pendingSampleHead = 0
+            buffer.removeAll(keepingCapacity: false)
+            bufferOffset = 0
             drainScheduled = false
             reconnectScheduled = false
             reconnectAttempts = 0
@@ -387,12 +428,22 @@ struct NativeH264StreamView: UIViewRepresentable {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             guard session === self.session else { return }
             buffer.append(data)
-            DispatchQueue.main.async { [weak self] in self?.lastPacketAt = Date() }
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastPacketDispatchTime >= 0.25 {
+                lastPacketDispatchTime = now
+                DispatchQueue.main.async { [weak self] in self?.lastPacketAt = Date() }
+            }
             while let packet = nextPacket() {
                 handle(packet)
             }
-            if buffer.count > 16_000_000 {
+            let unread = buffer.count - bufferOffset
+            if unread <= 0 || unread > 16_000_000 {
                 buffer.removeAll(keepingCapacity: true)
+                bufferOffset = 0
+            } else if bufferOffset >= 65_536 {
+                let dropEnd = buffer.index(buffer.startIndex, offsetBy: bufferOffset)
+                buffer.removeSubrange(buffer.startIndex..<dropEnd)
+                bufferOffset = 0
             }
         }
 
@@ -459,7 +510,8 @@ struct NativeH264StreamView: UIViewRepresentable {
                     self?.enqueue(sampleBuffer)
                 }
             case 0x04:
-                guard let image = UIImage(data: packet.payload) else { return }
+                guard let rawImage = UIImage(data: packet.payload) else { return }
+                let image = rawImage.preparingForDisplay() ?? rawImage
                 DispatchQueue.main.async { [weak self] in
                     self?.view?.showSeed(image)
                     self?.onFrame?(image.size)
@@ -488,17 +540,25 @@ struct NativeH264StreamView: UIViewRepresentable {
                 return
             }
 
-            while view.displayLayer.isReadyForMoreMediaData, !pendingSamples.isEmpty {
-                view.displayLayer.enqueue(pendingSamples.removeFirst().buffer)
+            while view.displayLayer.isReadyForMoreMediaData, pendingSampleHead < pendingSamples.count {
+                view.displayLayer.enqueue(pendingSamples[pendingSampleHead].buffer)
+                pendingSampleHead += 1
                 reconnectAttempts = 0
                 if !didRenderVideo {
                     didRenderVideo = true
                     view.showVideo()
+                    onState?(.streaming)
                 }
-                onState?(.streaming)
+            }
+            if pendingSampleHead >= pendingSamples.count {
+                pendingSamples.removeAll(keepingCapacity: true)
+                pendingSampleHead = 0
+            } else if pendingSampleHead >= 32 {
+                pendingSamples.removeFirst(pendingSampleHead)
+                pendingSampleHead = 0
             }
 
-            guard !pendingSamples.isEmpty, !drainScheduled else { return }
+            guard pendingSampleHead < pendingSamples.count, !drainScheduled else { return }
             drainScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [weak self] in
                 guard let self else { return }
@@ -508,8 +568,10 @@ struct NativeH264StreamView: UIViewRepresentable {
         }
 
         private var decoderBacklogIsStale: Bool {
-            guard let oldest = pendingSamples.first else { return false }
-            return pendingSamples.count > maximumPendingSampleCount
+            let pendingCount = pendingSamples.count - pendingSampleHead
+            guard pendingCount > 0 else { return false }
+            let oldest = pendingSamples[pendingSampleHead]
+            return pendingCount > maximumPendingSampleCount
                 || Date().timeIntervalSince(oldest.receivedAt) > maximumDecoderLatency
         }
 
@@ -541,6 +603,7 @@ struct NativeH264StreamView: UIViewRepresentable {
             task = nil
             session = nil
             pendingSamples.removeAll(keepingCapacity: true)
+            pendingSampleHead = 0
             drainScheduled = false
             view?.prepareForReconnect()
 
@@ -613,19 +676,20 @@ struct NativeH264StreamView: UIViewRepresentable {
         }
 
         private func nextPacket() -> AVCCPacket? {
-            guard buffer.count >= 5 else { return nil }
-            let length = Int(buffer.readUInt32(at: 0))
+            let unread = buffer.count - bufferOffset
+            guard unread >= 5 else { return nil }
+            let length = Int(buffer.readUInt32(at: bufferOffset))
             guard length >= 1 else {
-                buffer.removeFirst(4)
+                bufferOffset += 4
                 return nil
             }
-            guard buffer.count >= 4 + length else { return nil }
-            let tagIndex = buffer.index(buffer.startIndex, offsetBy: 4)
+            guard unread >= 4 + length else { return nil }
+            let tagIndex = buffer.index(buffer.startIndex, offsetBy: bufferOffset + 4)
             let payloadStart = buffer.index(after: tagIndex)
-            let packetEnd = buffer.index(buffer.startIndex, offsetBy: 4 + length)
+            let packetEnd = buffer.index(buffer.startIndex, offsetBy: bufferOffset + 4 + length)
             let tag = buffer[tagIndex]
             let payload = Data(buffer[payloadStart..<packetEnd])
-            buffer.removeSubrange(buffer.startIndex..<packetEnd)
+            bufferOffset += 4 + length
             return AVCCPacket(tag: tag, payload: payload)
         }
 
@@ -658,11 +722,43 @@ private func gesturePhase(for state: UIGestureRecognizer.State) -> String? {
     }
 }
 
+private struct FrameMaskApplier {
+    private let maskLayer = CALayer()
+    private var frameMask: UIImage?
+    private var cachedOrientedMask: UIImage?
+    private var cachedMaskIsLandscape: Bool?
+
+    mutating func set(_ image: UIImage?, on layer: CALayer, bounds: CGRect) {
+        frameMask = image
+        cachedOrientedMask = nil
+        cachedMaskIsLandscape = nil
+        apply(to: layer, bounds: bounds)
+    }
+
+    mutating func apply(to layer: CALayer, bounds: CGRect) {
+        guard let frameMask else { layer.mask = nil; return }
+        let isLandscape = bounds.width > bounds.height
+        let image: UIImage
+        if let cached = cachedOrientedMask, cachedMaskIsLandscape == isLandscape, bounds.width > 0, bounds.height > 0 {
+            image = cached
+        } else {
+            image = frameMask.orientedFor(bounds: bounds)
+            if bounds.width > 0, bounds.height > 0 {
+                cachedOrientedMask = image
+                cachedMaskIsLandscape = isLandscape
+            }
+        }
+        maskLayer.frame = bounds
+        if maskLayer.contents as AnyObject? !== image.cgImage { maskLayer.contents = image.cgImage }
+        maskLayer.contentsGravity = .resizeAspectFill
+        if layer.mask !== maskLayer { layer.mask = maskLayer }
+    }
+}
+
 final class NativeVideoSurfaceView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
     let seedImageView = UIImageView()
-    private let frameMaskLayer = CALayer()
-    private var frameMask: UIImage?
+    private var maskApplier = FrameMaskApplier()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -684,7 +780,7 @@ final class NativeVideoSurfaceView: UIView {
         super.layoutSubviews()
         seedImageView.frame = bounds
         displayLayer.frame = bounds
-        updateFrameMask()
+        maskApplier.apply(to: layer, bounds: bounds)
     }
 
     func showSeed(_ image: UIImage) {
@@ -708,47 +804,20 @@ final class NativeVideoSurfaceView: UIView {
     }
 
     func setFrameMask(_ image: UIImage?) {
-        frameMask = image
-        updateFrameMask()
-    }
-
-    private func updateFrameMask() {
-        guard let frameMask else {
-            layer.mask = nil
-            return
-        }
-        let image = frameMask.orientedFor(bounds: bounds)
-        frameMaskLayer.frame = bounds
-        frameMaskLayer.contents = image.cgImage
-        frameMaskLayer.contentsGravity = .resizeAspectFill
-        layer.mask = frameMaskLayer
+        maskApplier.set(image, on: layer, bounds: bounds)
     }
 }
 
 final class MaskedSimulatorImageView: UIImageView {
-    private let frameMaskLayer = CALayer()
-    private var frameMask: UIImage?
+    private var maskApplier = FrameMaskApplier()
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateFrameMask()
+        maskApplier.apply(to: layer, bounds: bounds)
     }
 
     func setFrameMask(_ image: UIImage?) {
-        frameMask = image
-        updateFrameMask()
-    }
-
-    private func updateFrameMask() {
-        guard let frameMask else {
-            layer.mask = nil
-            return
-        }
-        let image = frameMask.orientedFor(bounds: bounds)
-        frameMaskLayer.frame = bounds
-        frameMaskLayer.contents = image.cgImage
-        frameMaskLayer.contentsGravity = .resizeAspectFill
-        layer.mask = frameMaskLayer
+        maskApplier.set(image, on: layer, bounds: bounds)
     }
 }
 
@@ -868,9 +937,14 @@ private struct AVCConfiguration {
 private extension Data {
     func readUInt32(at offset: Int) -> UInt32 {
         guard count >= offset + 4 else { return 0 }
-        let start = index(startIndex, offsetBy: offset)
-        let end = index(start, offsetBy: 4)
-        return self[start..<end].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let i0 = index(startIndex, offsetBy: offset)
+        let i1 = index(after: i0)
+        let i2 = index(after: i1)
+        let i3 = index(after: i2)
+        return (UInt32(self[i0]) << 24)
+            | (UInt32(self[i1]) << 16)
+            | (UInt32(self[i2]) << 8)
+            | UInt32(self[i3])
     }
 
     func readLengthPrefixedUInt16(at offset: inout Int) -> Data? {

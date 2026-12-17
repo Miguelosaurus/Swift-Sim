@@ -168,8 +168,15 @@ export class NodeDeviceBuildArtifactUsage {
       ...orphanCandidates.filter(({ entry }) => !entry.isSymbolicLink?.()).map(({ root }) => root),
     ];
     const componentPaths = measurableBuilds.flatMap((entry) => Object.values(entry.components));
-    const rootUsage = await this.measurePaths(rootPaths, issues);
-    const componentUsage = await this.measurePaths(componentPaths, issues);
+    /** @type {MeasurementIssue[]} */
+    const rootIssues = [];
+    /** @type {MeasurementIssue[]} */
+    const componentIssues = [];
+    const [rootUsage, componentUsage] = await Promise.all([
+      this.measurePaths(rootPaths, rootIssues),
+      this.measurePaths(componentPaths, componentIssues),
+    ]);
+    issues.push(...rootIssues, ...componentIssues);
 
     const inventory = measurableBuilds.map(({ build, root, components }) => ({
       buildID: build.id,

@@ -137,11 +137,15 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
 
   retireCompilerCache(input) { return retireDeviceBuildCompilerCache(this, input); }
   list() {
-    return this.readOnly((state) => sortedBuilds(state.builds));
+    const op = (state) => sortedBuilds(state.builds);
+    op.cacheKey = "builds:list";
+    return this.readOnly(op);
   }
 
   listApps({ includeArchived = false } = {}) {
-    return this.readOnly((state) => listAppsFromState(state, includeArchived));
+    const op = (state) => listAppsFromState(state, includeArchived);
+    op.cacheKey = includeArchived ? "apps:all" : "apps:active";
+    return this.readOnly(op);
   }
 
   getApp(id) {
@@ -438,7 +442,8 @@ export class DeviceBuildStore extends DeviceBuildStoreCore {
       if (version && !state.needsCompaction && !recoveredRenewals && this.readSnapshotVersion() === version) {
         this.#readSnapshot = { version, state };
       }
-      return structuredClone(operation(state));
+      const value = operation(state);
+      return operation.detachedResult ? value : structuredClone(value);
     });
   }
 
@@ -775,26 +780,20 @@ function requiredProcessStartedAt(pid) {
   );
 }
 
+let cachedSelfStartedAt = "";
 export function processStartedAt(pid) {
+  if (Number(pid) === process.pid && cachedSelfStartedAt) return cachedSelfStartedAt;
   const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" });
-  return result.status === 0 ? String(result.stdout || "").trim() : "";
+  const out = result.status === 0 ? String(result.stdout || "").trim() : "";
+  return Number(pid) === process.pid && out ? (cachedSelfStartedAt = out) : out;
 }
 
 function processIsAlive(pid) {
   const numericPid = Number(pid);
   if (!Number.isInteger(numericPid) || numericPid <= 0) return false;
-  try {
-    process.kill(numericPid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  try { process.kill(numericPid, 0); return true; } catch { return false; }
 }
 
 function ownerlessLockIsStale(lockPath) {
-  try {
-    return Date.now() - statSync(lockPath).mtimeMs >= OWNERLESS_LOCK_GRACE_MS;
-  } catch {
-    return false;
-  }
+  try { return Date.now() - statSync(lockPath).mtimeMs >= OWNERLESS_LOCK_GRACE_MS; } catch { return false; }
 }

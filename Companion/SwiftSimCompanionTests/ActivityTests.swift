@@ -219,6 +219,35 @@ final class ActivityTests: XCTestCase {
     }
 
     @MainActor
+    func testTestingReadinessReportsActualGrantedRunnerDurationOnMismatch() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            XCTAssertNotEqual(request.httpMethod, "POST")
+            if request.url?.query()?.contains("runnerMinutes=60") == true {
+                return (Data(#"{"macID":"installation-one","outcome":"runner-duration-mismatch","runnerDurationMinutes":10}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 60)
+
+        let state = try await center.testingRunnerState(item, macID: "installation-one")
+        XCTAssertEqual(state, .durationMismatch(expiresAt: nil, actualMinutes: 10))
+        do {
+            _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true }, authenticate: { _ in
+                XCTFail("Mismatched runner duration must not prompt for device auth")
+                return true
+            }) { _ in }
+            XCTFail("Expected runnerDurationMismatch")
+        } catch ActivityCenter.TestingApprovalError.runnerDurationMismatch(let actualMinutes) {
+            XCTAssertEqual(actualMinutes, 10)
+        }
+    }
+
+    @MainActor
     func testColdTestingPreparesBeforeAuthenticationAndRetriesApprovalWithoutReprompting() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }

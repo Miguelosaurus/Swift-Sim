@@ -28,30 +28,33 @@ export function createLiveDeliveryQueue({
   now = () => Date.now(), newId = randomUUID,
 } = {}) {
   if (typeof rootPath !== "string" || !isAbsolute(rootPath)) throw queueError("QUEUE_ROOT_INVALID");
-  const root = resolve(rootPath);
-  const journalPath = join(root, "queue.json");
-  let locks = lockManager;
-  let pollingCache;
+  const root = resolve(rootPath), journalPath = join(root, "queue.json");
+  let locks = lockManager, pollingCache, readCache, serializedCache;
   const readinessStore = createLiveDeliveryReadiness({ rootPath: root, fileStore, lockManager, identity, now,
     keyForScope: (scope) => digest(normalizeBinaryScope(scope)) });
-
+  const emptyJournal = () => ({ schemaVersion: 1, nextSequence: 1, records: [], processRebases: [], binaryBaselines: [], desiredStates: [] });
+  const indexEntry = (version, value) => ({ version, value, recordsById: new Map(value.records.map((r) => [r.requestId, r])) });
+  function readCachedEntry() {
+    const version = pollingVersion();
+    if (version === "absent") return { value: emptyJournal(), recordsById: new Map() };
+    if (readCache?.version === version) return readCache;
+    const entry = indexEntry(version, read());
+    if (pollingVersion() === version) readCache = entry;
+    return entry;
+  }
+  const readCached = () => readCachedEntry().value;
   function pollingVersion() {
     assertPrivatePath(root, "directory");
     const stats = assertPrivatePath(journalPath, "file");
     if (!stats) return "absent";
     if (stats.size > LIMITS.journalBytes) throw queueError("QUEUE_JOURNAL_INVALID");
-    return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs, stats.birthtimeMs, stats.mode, stats.uid, stats.nlink].join(":");
+    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.birthtimeMs}:${stats.mode}:${stats.uid}:${stats.nlink}`;
   }
-
-  function timestamp() {
-    const value = Number(now());
-    if (!Number.isSafeInteger(value) || value < 0) throw queueError("QUEUE_CLOCK_INVALID");
-    return value;
-  }
+  function timestamp() { const value = Number(now()); if (!Number.isSafeInteger(value) || value < 0) throw queueError("QUEUE_CLOCK_INVALID"); return value; }
   function read() {
     assertPrivatePath(root, "directory");
     const observation = assertPrivatePath(journalPath, "file");
-    if (!observation) return { schemaVersion: 1, nextSequence: 1, records: [], processRebases: [], binaryBaselines: [], desiredStates: [] };
+    if (!observation) return emptyJournal();
     if (observation.size > LIMITS.journalBytes) throw queueError("QUEUE_JOURNAL_INVALID");
     let value;
     try { value = fileStore.readJSONSync(journalPath); } catch { throw queueError("QUEUE_JOURNAL_INVALID"); }
@@ -64,24 +67,22 @@ export function createLiveDeliveryQueue({
   }
   async function mutate(operation) {
     if (!locks && typeof identity !== "function") throw queueError("QUEUE_LOCK_AUTHORITY_REQUIRED");
-    assertPrivatePath(root, "directory");
-    ensureDirectoryModeSync(root, 0o700);
+    assertPrivatePath(root, "directory"); ensureDirectoryModeSync(root, 0o700);
     locks ||= new NodeLockManager({ identity, fileStore });
     return locks.withLock({ path: join(root, "queue.lock"), waitMs: 5_000, staleAfterMs: 1_000, ownerMode: 0o600 }, async () => {
-      const journal = read();
-      const previous = JSON.stringify(journal);
-      const result = operation(journal, timestamp());
-      const encoded = JSON.stringify(journal);
+      const beforeVersion = pollingVersion(), journal = read();
+      const previous = beforeVersion !== "absent" && serializedCache?.version === beforeVersion ? serializedCache.encoded : JSON.stringify(journal);
+      const result = operation(journal, timestamp()), encoded = JSON.stringify(journal);
       if (Buffer.byteLength(encoded) > LIMITS.journalBytes) throw queueError("QUEUE_LIMIT_REACHED");
-      if (encoded !== previous) await fileStore.writeJSON(journalPath, journal, WRITE_OPTIONS);
+      if (encoded !== previous) {
+        await fileStore.writeJSON(journalPath, journal, WRITE_OPTIONS);
+        const afterVersion = pollingVersion();
+        serializedCache = afterVersion === "absent" ? null : { version: afterVersion, encoded };
+      } else if (beforeVersion !== "absent") serializedCache = { version: beforeVersion, encoded };
       return clone(result);
     });
   }
-  function find(journal, requestId) {
-    const record = journal.records.find((item) => item.requestId === requestId);
-    if (!record) throw queueError("QUEUE_REQUEST_NOT_FOUND");
-    return record;
-  }
+  function find(journal, requestId) { const record = journal.records.find((item) => item.requestId === requestId); if (!record) throw queueError("QUEUE_REQUEST_NOT_FOUND"); return record; }
 
   return Object.freeze({
     rootPath: root,
@@ -99,7 +100,7 @@ export function createLiveDeliveryQueue({
         return operation(compilerCacheReferences(journal));
       });
     },
-    compilerRetentionSnapshot() { return clone(compilerCacheReferences(read())); },
+    compilerRetentionSnapshot() { return clone(compilerCacheReferences(readCached())); },
     observeWorker: readinessStore.observeWorker,
     readiness: readinessStore.readiness,
     readinessSnapshot: readinessStore.readinessSnapshot,
@@ -108,39 +109,33 @@ export function createLiveDeliveryQueue({
     pollingSnapshot() {
       const version = pollingVersion();
       if (pollingCache?.version === version) return clone(pollingCache.value);
-      const journal = read();
+      const journal = version === "absent" ? emptyJournal() : (readCache?.version === version ? readCache.value : read());
       if (pollingVersion() !== version) throw queueError("QUEUE_JOURNAL_CHANGED");
+      if (version !== "absent") readCache = indexEntry(version, journal);
       const value = projectPollingJournal(journal, timestamp(), TERMINAL);
       pollingCache = { version, value };
       return clone(value);
     },
     list({ scope } = {}) {
-      const records = read().records;
+      const records = readCached().records;
       return clone(scope ? records.filter((record) => scopeMatches(record.scope, normalizeScope(scope))) : records);
     },
-    get(requestId) { return clone(read().records.find((record) => record.requestId === requestId) || null); },
-    desiredStates({ scope, includeRevoked = false } = {}) {
-      const binding = scope ? normalizeScope(scope) : null;
-      return clone(read().desiredStates.filter((item) => (includeRevoked || !item.revoked) && (!binding || sameBinaryScope(item.scope, binding))));
-    },
-    binaryBaseline(scope, path) {
-      const binding = normalizeScope(scope);
-      return clone(read().binaryBaselines.find((item) => sameBinaryScope(item.scope, binding))?.files.find((file) => file.path === path) || null);
-    },
+    get(requestId) { return clone(readCachedEntry().recordsById.get(requestId) || null); },
+    desiredStates({ scope, includeRevoked = false } = {}) { const binding = scope ? normalizeScope(scope) : null; return clone(readCached().desiredStates.filter((item) => (includeRevoked || !item.revoked) && (!binding || sameBinaryScope(item.scope, binding)))); },
+    binaryBaseline(scope, path) { const binding = normalizeScope(scope); return clone(readCached().binaryBaselines.find((item) => sameBinaryScope(item.scope, binding))?.files.find((file) => file.path === path) || null); },
     // Additive admission can inspect the same bounded cumulative cohort that
     // preparation will use, without publishing another intent or writing state.
     compilationPreview({ binaryIdentity, files } = {}) {
       if (typeof binaryIdentity !== "string" || !binaryIdentity) throw queueError("QUEUE_SCOPE_INVALID");
-      const journal = read();
+      const journal = readCached();
       const binding = journal.desiredStates.find(item => !item.revoked && item.scope.binaryIdentity === binaryIdentity)?.scope
         || journal.records.findLast(item => item.scope.binaryIdentity === binaryIdentity)?.scope;
       return clone(binding ? compilationFiles(journal, binding, files, Infinity, timestamp()) : normalizeFiles(files));
     },
     compilationRecord(requestId) {
-      const journal = read();
-      const record = journal.records.find(item => item.requestId === requestId);
+      const entry = readCachedEntry(), record = entry.recordsById.get(requestId);
       if (!record) throw queueError("QUEUE_REQUEST_NOT_FOUND");
-      return projectCompilationRecord(journal, record, timestamp());
+      return projectCompilationRecord(entry.value, record, timestamp());
     },
     async enqueue({ requestId = newId(), scope, files, baselineRevision = 0, expiresAt } = {}) {
       validateId(requestId);
@@ -165,7 +160,11 @@ export function createLiveDeliveryQueue({
         const predecessor = lane.at(-1);
         assertDesiredCapacity(journal, binding, snapshots, time);
         for (const snapshot of snapshots) {
-          const prior = lane.flatMap((item) => item.files).findLast((file) => file.path === snapshot.path);
+          let prior;
+          for (let i = lane.length - 1; i >= 0 && !prior; i -= 1) {
+            const laneFiles = lane[i].files;
+            for (let j = laneFiles.length - 1; j >= 0; j -= 1) if (laneFiles[j].path === snapshot.path) { prior = laneFiles[j]; break; }
+          }
           if (prior && prior.afterHash !== snapshot.beforeHash) throw queueError("QUEUE_SOURCE_BASELINE_CONFLICT");
         }
         const expiry = expiresAt === undefined ? time + DEFAULT_TTL_MS : parseExpiry(expiresAt);

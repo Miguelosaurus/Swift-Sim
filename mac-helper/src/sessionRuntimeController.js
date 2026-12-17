@@ -46,6 +46,9 @@ import { resolvedSessionTransport, sessionTransportMatches } from "./sessionTran
  * @typedef {{ type: string, x1: number, y1: number, x2: number, y2: number }} NormalizedMultiTouch
  */
 
+const TEXT_ENCODER = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+
 /** @param {SessionRuntimeDependencies} dependencies */
 export function createSessionRuntimeController(dependencies) {
   validateDependencies(dependencies);
@@ -448,10 +451,12 @@ export function createSessionRuntimeController(dependencies) {
   async function sendGesture(session, event) {
     const normalized = normalizeGestureEvent(event);
     await sendTouch(session, normalized);
-    session.logs.push(
-      `gesture: ${normalized.type} ${normalized.x.toFixed(3)}, ${normalized.y.toFixed(3)}`,
-    );
-    store.save(session);
+    if (normalized.type !== "move") {
+      session.logs.push(
+        `gesture: ${normalized.type} ${normalized.x.toFixed(3)}, ${normalized.y.toFixed(3)}`,
+      );
+      store.save(session);
+    }
     return { ok: true, event: normalized };
   }
 
@@ -459,8 +464,10 @@ export function createSessionRuntimeController(dependencies) {
   async function sendMultiTouch(session, event) {
     const normalized = normalizeMultiTouchEvent(event);
     await sendServeSimMessage(session, 5, normalized);
-    session.logs.push(`multitouch: ${normalized.type}`);
-    store.save(session);
+    if (normalized.type !== "move") {
+      session.logs.push(`multitouch: ${normalized.type}`);
+      store.save(session);
+    }
     return { ok: true, event: normalized };
   }
 
@@ -556,9 +563,7 @@ export function createSessionRuntimeController(dependencies) {
       const operation = this.pending.then(async () => {
         const socket = await this.connect();
         const encoded =
-          payload === undefined
-            ? new Uint8Array()
-            : new TextEncoder().encode(JSON.stringify(payload));
+          payload === undefined ? EMPTY_BYTES : TEXT_ENCODER.encode(JSON.stringify(payload));
         const message = new Uint8Array(1 + encoded.length);
         message[0] = opcode;
         message.set(encoded, 1);

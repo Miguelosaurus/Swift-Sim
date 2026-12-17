@@ -23,6 +23,7 @@ export class SqliteDurableSessionMutationRepository {
   #createIntentDelete;
   #createIntentGet;
   #createIntentList;
+  #hasCreateIntents;
 
   /** @param {SwiftSimSqliteDatabase} database */
   constructor(database) {
@@ -57,6 +58,7 @@ export class SqliteDurableSessionMutationRepository {
     this.#createIntentList = database.prepare(
       "SELECT session_id FROM session_create_intents ORDER BY session_id",
     );
+    this.#hasCreateIntents = database.prepare("SELECT 1 FROM session_create_intents LIMIT 1");
   }
 
   /** @returns {DurableSessionRecord[]} */
@@ -120,6 +122,11 @@ export class SqliteDurableSessionMutationRepository {
   /** @param {string} sessionID @returns {boolean} */
   hasCreateIntent(sessionID) {
     return Boolean(this.#createIntentGet.get(requireSessionID(sessionID)));
+  }
+
+  /** @returns {boolean} */
+  hasAnyCreateIntents() {
+    return Boolean(this.#hasCreateIntents.get());
   }
 
   /**
@@ -247,6 +254,7 @@ export function createSqliteDurableSessionStore({ database, legacyPath }) {
   store.lockPath = `${legacyPath}.lock`;
   store.sessions = new Map();
   store.stateError = null;
+  store._readCache = null;
   store._phase4AllowDurableInsert = false;
   store._phase4CreateIntentID = null;
 
@@ -255,13 +263,19 @@ export function createSqliteDurableSessionStore({ database, legacyPath }) {
   const inheritedWithLock = store.withLock.bind(store);
   store.withLock = (operation) =>
     inheritedWithLock(() => {
-      durableRepository.reconcileCreateIntents(readRawRuntimeState(store));
+      if (durableRepository.hasAnyCreateIntents()) {
+        durableRepository.reconcileCreateIntents(readRawRuntimeState(store));
+      }
       return operation();
     });
 
   store.readStateUnlocked = () => {
     const runtime = readRawRuntimeState(store);
-    const visible = durableRepository.list().filter((durable) => {
+    const records = durableRepository.list();
+    if (!durableRepository.hasAnyCreateIntents()) {
+      return reconstructSessionState(runtime, records);
+    }
+    const visible = records.filter((durable) => {
       if (!durableRepository.hasCreateIntent(durable.id)) return true;
       const published = runtime.get(durable.id);
       if (!published) return false;
@@ -271,6 +285,21 @@ export function createSqliteDurableSessionStore({ database, legacyPath }) {
       return true;
     });
     return reconstructSessionState(runtime, visible);
+  };
+
+  store.readSessionUnlocked = (sessionID) => {
+    const runtime = readRawRuntimeState(store);
+    if (typeof sessionID !== "string" || sessionID.trim().length === 0) return undefined;
+    const durable = durableRepository.get(sessionID);
+    if (!durable) return undefined;
+    if (durableRepository.hasAnyCreateIntents() && durableRepository.hasCreateIntent(durable.id)) {
+      const published = runtime.get(durable.id);
+      if (!published) return undefined;
+      if (durableKey(projectDurableSession(published)) !== durableKey(durable)) {
+        throw new Error("Pending session create conflicts with runtime publication.");
+      }
+    }
+    return joinSessionForPresentation(durable, runtime.get(durable.id) || {});
   };
 
   store.writeStateUnlocked = (sessions) => {
@@ -340,7 +369,7 @@ function publishRuntimeUnlocked(store, durableByID, sessions) {
   const runtime = new Map();
   for (const [id, durable] of durableByID) {
     const candidate = sessions.get(id) || {};
-    runtime.set(id, structuredClone(joinSessionForPresentation(durable, candidate)));
+    runtime.set(id, joinSessionForPresentation(durable, candidate));
   }
   BaseSessionStore.prototype.writeStateUnlocked.call(store, runtime);
 }
@@ -356,10 +385,9 @@ function readRawRuntimeState(store) {
  */
 function reconstructSessionState(runtime, durableRecords) {
   const result = new Map();
-  for (const durableValue of durableRecords) {
-    const durable = parseDurableSession(durableValue);
+  for (const durable of durableRecords) {
     const runtimeValue = runtime.get(durable.id) || {};
-    result.set(durable.id, structuredClone(joinSessionForPresentation(durable, runtimeValue)));
+    result.set(durable.id, joinSessionForPresentation(durable, runtimeValue));
   }
   return result;
 }

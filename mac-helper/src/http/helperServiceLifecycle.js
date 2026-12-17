@@ -15,6 +15,7 @@ const SHUTDOWN_BUILD_REASON = "Swift Sim helper is shutting down.";
  * @typedef {{
  *   once(event: "close", listener: () => void): unknown,
  *   destroy(): unknown,
+ *   setNoDelay?(noDelay?: boolean): unknown,
  * }} HelperSocketLike
  * @typedef {{
  *   on(event: "connection", listener: (socket: HelperSocketLike) => void): unknown,
@@ -130,6 +131,7 @@ export function createHelperServiceLifecycle(dependencies) {
       started = true;
       server = resolved.createServer(requestListener);
       server.on("connection", (socket) => {
+        socket.setNoDelay?.(true);
         activeSockets.add(socket);
         socket.once("close", () => activeSockets.delete(socket));
       });

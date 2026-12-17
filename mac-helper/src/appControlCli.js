@@ -11,9 +11,9 @@ swift-sim app-control status
 swift-sim app-control check
 swift-sim app-control request --app <bundle-id> [--queue]
 swift-sim app-control status --request <request-id>
-swift-sim app-control open --app <bundle-id> --request <request-id>
+swift-sim app-control open --app <bundle-id> --request <request-id> [--minutes <1-60>]
 swift-sim app-control cancel-request --request <request-id>
-swift-sim app-control open --app <bundle-id>
+swift-sim app-control open --app <bundle-id> [--minutes <1-60>]
 swift-sim app-control screen --session <id> [--filter <text>]
 swift-sim app-control tap --session <id> --text <label> [--type <element-type>]
 swift-sim app-control tap --session <id> --observation <id> --x <points> --y <points>
@@ -21,7 +21,7 @@ swift-sim app-control type --session <id> --observation <id> --text <text> [--cl
 swift-sim app-control scroll --session <id> --observation <id> --direction down|up|left|right
 swift-sim app-control record --session <id> --observation <id> --direction <direction> --trigger next-input --duration <1–8> --output <absolute-path> --frame-times
 swift-sim app-control screenshot --session <id>
-swift-sim app-control close --session <id>
+swift-sim app-control close --session <id> [--keep-runner]
 
 Open App Testing in Swift Sim to begin (swift-sim://app-testing).
 Choose 5, 10, 30 or 60 minutes on the phone. Approval and reconnects do not renew it.
@@ -81,7 +81,9 @@ export async function runAppControlCli(
           "app-testing-command",
           ...args,
         ]
-      : ["python3", "-I", "-B", worker],
+      : args[0] === "setup"
+        ? ["python3", "-I", "-B", worker]
+        : ["python3", "-I", "-B", "-S", worker],
     input: JSON.stringify({ args, stateRoot }),
     environment: {
       inherit: ["PATH", "HOME", "TMPDIR", "SYSTEMROOT"],
