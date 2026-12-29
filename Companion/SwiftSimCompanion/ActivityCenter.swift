@@ -505,9 +505,29 @@ final class ActivityCenter: ObservableObject {
         }
     }
 
-    // A network retry may reuse only an approval for the same pending request
-    // and this pairing generation. A callback or app restart cannot create it.
-    private var testingAuthorization: (item: AppTestingRequest, generation: UInt64)?
+    // A retry may reuse authentication for the same request, app, duration and
+    // pairing. Refreshing the request cannot extend this in-memory authorization.
+    private struct TestingAuthorization {
+        let requestID: String
+        let app: String
+        let minutes: Int
+        let generation: UInt64
+        let expiresAt: TimeInterval
+
+        init(_ item: AppTestingRequest, generation: UInt64) {
+            requestID = item.id
+            app = item.app
+            minutes = item.minutes ?? 10
+            self.generation = generation
+            expiresAt = min(item.expiresAt, Date().timeIntervalSince1970 + 90)
+        }
+
+        func matches(_ item: AppTestingRequest, generation: UInt64) -> Bool {
+            requestID == item.id && app == item.app && minutes == (item.minutes ?? 10)
+                && self.generation == generation && Date().timeIntervalSince1970 < expiresAt
+        }
+    }
+    private var testingAuthorization: TestingAuthorization?
 
     func testingRunnerState(_ item: AppTestingRequest, macID: String?) async throws -> TestingRunnerState {
         guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
@@ -548,7 +568,8 @@ final class ActivityCenter: ObservableObject {
         sleep: (Duration) async throws -> Void,
         onExpiry: (TimeInterval) -> Void
     ) async throws {
-        let maxAttempts = afterPreparation ? 3 : 1
+        let maxAttempts = afterPreparation ? 6 : 1
+        let settleDeadline = ContinuousClock.now.advanced(by: .seconds(6))
         for attempt in 0..<maxAttempts {
             let state = try await fetchTestingRunnerState(item, mac: mac, revision: revision)
             if let expiresAt = state.expiresAt, expiresAt.isFinite, expiresAt > item.expiresAt {
@@ -559,7 +580,7 @@ final class ActivityCenter: ObservableObject {
             case .ready: return
             case .durationMismatch(_, let actualMinutes): throw TestingApprovalError.runnerDurationMismatch(actualMinutes: actualMinutes)
             case .preparationRequired:
-                if attempt + 1 < maxAttempts {
+                if attempt + 1 < maxAttempts, ContinuousClock.now < settleDeadline {
                     try await sleep(.seconds(1))
                     try Task.checkCancellation()
                     guard isCurrent(mac, revision) else { throw URLError(.userAuthenticationRequired) }
@@ -599,14 +620,26 @@ final class ActivityCenter: ObservableObject {
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.checking)
         try await requireTestingRunner(&current, mac: mac, revision: expected, afterPreparation: afterPreparation, isPresented: isPresented, sleep: sleep, onExpiry: onExpiry)
-        if !(retry && testingAuthorization?.item == current && testingAuthorization?.generation == expected) {
+        if !retry || testingAuthorization?.matches(current, generation: expected) != true {
+            testingAuthorization = nil
             progress(.authenticating)
             try await requireTestingAuthentication(current, isPresented: isPresented, authenticate: authenticate)
-            testingAuthorization = (current, expected)
+            testingAuthorization = TestingAuthorization(current, generation: expected)
+        }
+        // LocalAuthentication may return before its system sheet yields the
+        // key window. Briefly wait for the original approval screen to return.
+        for _ in 0..<10 {
+            if isPresented() { break }
+            try Task.checkCancellation()
+            guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
+            guard current.canAllow else { throw TestingApprovalError.expired }
+            try await sleep(.milliseconds(100))
         }
         try Task.checkCancellation()
         guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
-        guard current.canAllow else { throw TestingApprovalError.expired }
+        guard current.canAllow, testingAuthorization?.matches(current, generation: expected) == true else {
+            throw TestingApprovalError.expired
+        }
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.sending)
         let confirmed = try await respondToTesting(current, action: "approve", mac: mac, revision: expected)

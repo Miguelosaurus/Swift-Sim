@@ -29,6 +29,8 @@ Prerequisites: Mac and iPhone connected to your private Tailscale network, norma
 
 Swift Sim never installs or upgrades the testing runner, fetches untrusted runner updates, changes developer images, or expands phone permissions during ordinary delivery.
 
+Use `1.98.16-swiftsim.4` or later for cold notification approval. Older runners can leave the foreground while iOS is still asking to enable UI Automation. Use the existing runner bundle ID when updating so the saved pairing is preserved.
+
 ## Approving a test on your iPhone
 
 ### Notification approval (bounded Swift Sim App Testing runner)
@@ -40,7 +42,7 @@ Requires the bounded **Swift Sim App Testing** runner, a completed `app-control 
 3. Choose a hard time limit: **5, 10, 30, or 60 minutes** (Swift Sim remembers your preference for notification actions).
 4. Tap **Allow testing**:
    - When the testing app is already prepared, confirmation happens inside Swift Sim with Face ID, Touch ID, or your iPhone passcode.
-   - On a cold start, Swift Sim briefly opens the testing app so iOS can confirm UI Automation authorization, then returns automatically.
+   - On a cold start, Swift Sim opens the testing app to prepare UI Automation. If iOS asks for its system passcode, complete that prompt in the testing app. Swift Sim then confirms the agent’s request when it returns. If iOS leaves the testing app in front, open Swift Sim again after preparation.
 5. Tap **Stop testing** in Swift Sim (or **Stop Server** in the testing app's notification) anytime to end control immediately.
 
 ### Manual session (stock iCTRL or without notification approval)
