@@ -268,7 +268,9 @@ final class ActivityTests: XCTestCase {
                 return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
             }
             if request.url?.lastPathComponent == id {
-                let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(item))
+                var refreshed = item
+                refreshed.expiresAt += 45
+                let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(refreshed))
                 let data = try JSONSerialization.data(withJSONObject: ["request": body, "macID": "installation-one", "maximumSeconds": 3600])
                 return (data, self.response(request))
             }
@@ -292,6 +294,50 @@ final class ActivityTests: XCTestCase {
         _ = try await center.approveTesting(item, macID: "installation-one", retry: true, isPresented: { true }, authenticate: authenticate) { _ in }
         XCTAssertEqual(authentications, 1)
         XCTAssertEqual(posts, 2)
+    }
+
+    @MainActor
+    func testApprovalWaitsForTheKeyWindowAfterAuthentication() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
+        var presented = true
+        var authentications = 0
+        var posts = 0
+        var waits = 0
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if let ready = self.testingRunnerResponse(request) { return ready }
+            if request.httpMethod == "POST" {
+                XCTAssertTrue(presented)
+                posts += 1
+                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+            }
+            return (try self.feed([]), self.response(request))
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let authenticate: (String) async throws -> Bool = { _ in
+            authentications += 1
+            presented = false
+            return true
+        }
+
+        _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { presented },
+                                            authenticate: authenticate, sleep: { _ in
+            waits += 1
+            presented = true
+        }) { _ in }
+        XCTAssertEqual(waits, 1)
+        XCTAssertEqual(authentications, 1)
+        XCTAssertEqual(posts, 1)
+
+        do {
+            _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { presented },
+                                                authenticate: authenticate, sleep: { _ in }) { _ in }
+            XCTFail("Approval must stay on the presenting screen")
+        } catch ActivityCenter.TestingApprovalError.presentationInactive {}
+        XCTAssertEqual(posts, 1)
     }
 
     @MainActor

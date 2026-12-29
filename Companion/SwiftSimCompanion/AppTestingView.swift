@@ -79,7 +79,7 @@ struct AppTestingView: View {
               message == nil, problem == nil else { return nil }
         switch runnerState {
         case .preparationRequired:
-            return "Allowing will briefly open the testing app to start it. If iOS asks to enable UI Automation, enter your iPhone passcode; Swift Sim will reopen to finish approval."
+            return "Swift Sim will open the testing app first. If iOS asks for a passcode to enable UI Automation, enter it there. Then return to Swift Sim to confirm this test with Face ID, Touch ID or your iPhone passcode."
         case .durationMismatch(_, let actualMinutes):
             return mismatchNotice(actualMinutes: actualMinutes)
         case .ready, nil:
@@ -135,14 +135,8 @@ struct AppTestingView: View {
                 }
                 if let saved, saved.matches(app: appBundleID, macID: requestMacID),
                    request?.id == saved.approval?.id, !approved {
-                    if saved.runnerReturnedAt != nil, var approval = request, approval.canAllow {
-                        clearHandoff()
-                        approval.minutes = saved.durationMinutes ?? selectedMinutes
-                        sendApproval(approval, afterPreparation: true)
-                        return
-                    }
                     pending = saved
-                    leftForRunner = sessionStore.appTestingReturnURL == nil
+                    leftForRunner = saved.runnerReturnedAt == nil && sessionStore.appTestingReturnURL == nil
                     launching = true
                     message = "Follow any iPhone prompts in the testing app. Swift Sim will reopen to finish approval."
                 }
@@ -208,6 +202,11 @@ struct AppTestingView: View {
 
     private func advanceApproval() {
         guard canInteract else { return }
+        if let handoff = pending, handoff.runnerReturnedAt != nil,
+           !checkingRequest, !requestLoadFailed, !approved, approvalTask == nil {
+            finishPreparedHandoff(handoff)
+            return
+        }
         if consumeReturn() { return }
         if resumeAfterManualReturn() { return }
         autoStart()
@@ -426,21 +425,26 @@ struct AppTestingView: View {
               let url = sessionStore.appTestingReturnURL, var handoff = pending else { return false }
         sessionStore.appTestingReturnURL = nil
         guard let receipt = handoff.acceptReturn(from: url) else { return false }
-        returned = receipt == .returned
-        clearHandoff()
-        if returned {
-            problem = nil
-            if var approval = handoff.approval, request?.id == approval.id, request?.canAllow == true {
-                approval.minutes = handoff.durationMinutes ?? selectedMinutes
-                if let latest = request, latest.expiresAt > approval.expiresAt { approval.expiresAt = latest.expiresAt }
-                sendApproval(approval, afterPreparation: true)
-            } else {
-                message = "Testing opened for up to \(formatDuration(handoff.durationMinutes ?? selectedMinutes)). If it was already running, its existing time limit remains active until stopped."
-            }
+        if receipt == .returned {
+            finishPreparedHandoff(handoff)
         } else {
+            returned = false
+            clearHandoff()
             showProblem("Testing couldn't start", message: "Ask your agent to reconnect the testing app.")
         }
         return true
+    }
+
+    private func finishPreparedHandoff(_ handoff: AppTestingHandoff) {
+        returned = true
+        clearHandoff()
+        problem = nil
+        if var approval = request, approval.id == handoff.approval?.id, approval.canAllow {
+            approval.minutes = handoff.durationMinutes ?? selectedMinutes
+            sendApproval(approval, afterPreparation: true)
+        } else if handoff.approval == nil {
+            message = "Testing opened for up to \(formatDuration(handoff.durationMinutes ?? selectedMinutes)). If it was already running, its existing time limit remains active until stopped."
+        }
     }
 
     @discardableResult
@@ -453,14 +457,7 @@ struct AppTestingView: View {
             guard !Task.isCancelled else { return }
             manualReturnTask = nil
             guard canInteract, let handoff = pending, sessionStore.appTestingReturnURL == nil else { return }
-            clearHandoff()
-            if var approval = handoff.approval, request?.id == approval.id, request?.canAllow == true {
-                approval.minutes = handoff.durationMinutes ?? selectedMinutes
-                if let latest = request, latest.expiresAt > approval.expiresAt { approval.expiresAt = latest.expiresAt }
-                sendApproval(approval, afterPreparation: true)
-            } else if handoff.approval == nil {
-                message = "Testing opened for up to \(formatDuration(handoff.durationMinutes ?? selectedMinutes)). If it was already running, its existing time limit remains active until stopped."
-            }
+            finishPreparedHandoff(handoff)
         }
         return true
     }
