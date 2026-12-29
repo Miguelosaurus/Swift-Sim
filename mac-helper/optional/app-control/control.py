@@ -18,6 +18,7 @@ ADJUSTABLE_VERSIONS = (DURATION_BOUNDED_VERSION, *IDLE_BOUNDED_VERSIONS)
 IDLE_TIMEOUT_SECONDS = 300
 ACTIVATE_POLL_ATTEMPTS = 3
 ACTIVATE_POLL_DELAY = 0.35
+OPEN_SETTLE_SECONDS = 6
 DURATIONS = [5, 10, 30, 60]
 MAX_FILE = 64 * 1024
 BUNDLE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\Z")
@@ -200,9 +201,9 @@ class Provider:
         self.client.load_token = cached_load
         self.client.save_token = cached_save
 
-    def call(self, method, params=None):
+    def call(self, method, params=None, *, timeout=12):
         with self._redirect_stdout(self._StringIO()), self._redirect_stderr(self._StringIO()):
-            value = self.client.call(self.host, method, params or {}, timeout=12, store_key="swift-sim")
+            value = self.client.call(self.host, method, params or {}, timeout=timeout, store_key="swift-sim")
         if not isinstance(value, dict) or value.get("error") or not isinstance(value.get("result"), dict): fail("UNAVAILABLE")
         return value["result"]
 
@@ -252,8 +253,8 @@ def validate_provider_info(value):
     phone_lifetime(value)
     phone_idle_remaining(value)
 
-def checked_info(provider, profile, foreground=None):
-    value = provider.call("device_info")
+def checked_info(provider, profile, foreground=None, *, call=None):
+    value = (call or provider.call)("device_info")
     validate_provider_info(value)
     if value.get("device_id") != profile.get("deviceId"): fail("DEVICE_CHANGED")
     if foreground is not None:
@@ -298,14 +299,16 @@ def ensure_foreground(provider, profile, expected):
             foreground_error(expected, foreground=front, locked=locked)
         time.sleep(ACTIVATE_POLL_DELAY)
 
-def observation(provider, profile, session, root, text_filter=None, recover_unknown=False):
-    info = ensure_foreground(provider, profile, session["app"]) if recover_unknown else checked_info(provider, profile, session["app"])
+def observation(provider, profile, session, root, text_filter=None, recover_unknown=False, *, call=None):
+    rpc = call or provider.call
+    info = (ensure_foreground(provider, profile, session["app"]) if recover_unknown
+            else checked_info(provider, profile, session["app"], call=rpc))
     params = {"bundle_id": session["app"], "visible_only": True, "max_elements": 120, "max_children": 100}
     if text_filter: params["filter"] = {"text": text_filter}
-    value = provider.call("page_source", params)
+    value = rpc("page_source", params)
     if value.get("bundle_id") != session["app"]:
         foreground_error(session["app"], foreground=value.get("bundle_id"), locked=False)
-    remember_idle_deadline(session, checked_info(provider, profile, session["app"]))
+    remember_idle_deadline(session, checked_info(provider, profile, session["app"], call=rpc))
     source = value.get("source")
     if not isinstance(source, str): fail("UNAVAILABLE")
     import hashlib
@@ -316,6 +319,46 @@ def observation(provider, profile, session, root, text_filter=None, recover_unkn
     return {"app": session["app"], "observation": session["observation"]["id"], "source": source[:12000],
         "truncated": bool(value.get("truncated") or len(source) > 12000), "coordinateSpace": "points",
         "channel": channel.get("recommended", "tree"), "keyboardVisible": value.get("keyboard", {}).get("visible")}
+
+def activate_and_observe(provider, profile, session, root):
+    # A cold launch can briefly report the Companion, SpringBoard, or no app.
+    # Send one activation and accept only a fresh, app-scoped observation.
+    if time.time() >= lease_deadline(session):
+        fail("SESSION_ENDING")
+    activated = {}
+    try:
+        activated = provider.call("activate_app", {"bundle_id": session["app"]})
+    except (TimeoutError, ConnectionError):
+        pass
+    except ControlError as error:
+        if error.code != "UNAVAILABLE":
+            raise
+
+    deadline = time.monotonic() + OPEN_SETTLE_SECONDS
+
+    def call(method, params=None):
+        remaining = deadline - time.monotonic()
+        if time.time() >= lease_deadline(session):
+            fail("SESSION_ENDING")
+        if remaining <= 0:
+            fail("UNAVAILABLE")
+        value = provider.call(method, params, timeout=remaining)
+        if time.time() >= lease_deadline(session):
+            fail("SESSION_ENDING")
+        return value
+
+    while True:
+        try:
+            return settling_feedback(activated), observation(provider, profile, session, root, call=call)
+        except ControlError as error:
+            if error.code != "UNAVAILABLE" and (error.code != "FOREGROUND_REQUIRED"
+                    or (error.detail or {}).get("screenLocked") is not False):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= ACTIVATE_POLL_DELAY:
+                raise
+            time.sleep(ACTIVATE_POLL_DELAY)
+
 
 def use_observation(session, identifier):
     obs = session.get("observation", {})
@@ -740,17 +783,7 @@ def execute(args, root, provider_factory=Provider):
                 remember_idle_deadline(session, info)
                 private_write(root / "session.json", session)
                 try:
-                    activated = provider.call("activate_app", {"bundle_id": a.app})
-                    for attempt in range(ACTIVATE_POLL_ATTEMPTS):
-                        try:
-                            observed = observation(provider, profile, session, root)
-                            break
-                        except ControlError as error:
-                            if (error.code != "FOREGROUND_REQUIRED"
-                                    or attempt + 1 >= ACTIVATE_POLL_ATTEMPTS
-                                    or (error.detail and error.detail.get("screenLocked") is not False)):
-                                raise
-                            time.sleep(ACTIVATE_POLL_DELAY)
+                    settling, observed = activate_and_observe(provider, profile, session, root)
                 except BaseException as error:
                     detail = error.detail if isinstance(error, ControlError) and error.detail else None
                     guidance = (foreground_guidance(detail) if detail else GUIDANCE["FOREGROUND_REQUIRED"]) + " Use this session to inspect or close."
@@ -762,7 +795,7 @@ def execute(args, root, provider_factory=Provider):
                     "expiresInSeconds": int(max(0, lease_deadline(session) - time.time())),
                     "automaticStopOnPhone": bool(session.get("automaticStopOnPhone")),
                     "idleEndsAt": session.get("idleEndsAt"),
-                    "settling": settling_feedback(activated), **observed}
+                    "settling": settling, **observed}
                 if remaining is not None:
                     duration_seconds = info.get("swift_sim_lifetime", {}).get("duration_seconds")
                     if isinstance(duration_seconds, (int, float)) and not isinstance(duration_seconds, bool):
@@ -796,6 +829,9 @@ def execute(args, root, provider_factory=Provider):
             else:
                 minutes = 10 if a.minutes is None else a.minutes
                 seconds = minutes * 60
+            system = info.get("system", {})
+            if system.get("screen_locked") is not False:
+                foreground_error(a.app, foreground=system.get("foreground_app"), locked=system.get("screen_locked"))
             started = time.time()
             if a.request and reopening_request:
                 seconds = min(seconds, max(0, request.get("leaseEndsAt", 0) - started))
@@ -814,17 +850,7 @@ def execute(args, root, provider_factory=Provider):
                     request["expiresAt"] = session["expiresAt"]
                 private_write(root / "request.json", request)
             try:
-                activated = provider.call("activate_app", {"bundle_id": a.app})
-                for attempt in range(ACTIVATE_POLL_ATTEMPTS):
-                    try:
-                        observed = observation(provider, profile, session, root)
-                        break
-                    except ControlError as error:
-                        if (error.code != "FOREGROUND_REQUIRED"
-                                or attempt + 1 >= ACTIVATE_POLL_ATTEMPTS
-                                or (error.detail and error.detail.get("screenLocked") is not False)):
-                            raise
-                        time.sleep(ACTIVATE_POLL_DELAY)
+                settling, observed = activate_and_observe(provider, profile, session, root)
             except BaseException as error:
                 # Keep the lease so an uncertain launch still has an owned cleanup path.
                 detail = error.detail if isinstance(error, ControlError) and error.detail else None
@@ -835,7 +861,7 @@ def execute(args, root, provider_factory=Provider):
                 return failure
             opened_result = {"outcome": "session-open", "session": session["id"], "expiresInSeconds": int(seconds),
                 "automaticStopOnPhone": remaining is not None, "idleEndsAt": session.get("idleEndsAt"),
-                "settling": settling_feedback(activated), **observed}
+                "settling": settling, **observed}
             if remaining is not None:
                 duration_seconds = info.get("swift_sim_lifetime", {}).get("duration_seconds")
                 if isinstance(duration_seconds, (int, float)) and not isinstance(duration_seconds, bool):

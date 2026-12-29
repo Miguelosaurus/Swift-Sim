@@ -24,7 +24,7 @@ class Fake:
         self.locked = False
         self.caps = list(CAPS); self.lifetime = 480; self.duration = 600; self.idle = 240
         self.action_result = {'message':'sent'}; self.activate_result = {}
-    def call(self, method, params=None):
+    def call(self, method, params=None, *, timeout=12):
         params = params or {}; self.calls.append((method, params))
         if method == self.broken: raise RuntimeError('SECRET provider failure must not escape')
         if method == 'device_info': return {'server_version':self.version,'protocol_version':1,'device_id':self.device,
@@ -611,7 +611,7 @@ class ControlTests(unittest.TestCase):
         with patch.object(c.socket, 'create_connection', side_effect=ConnectionRefusedError):
             self.run_control('close', '--session', opened['session'])
         self.fake.front = 'com.apple.springboard'
-        with patch.object(c, 'ACTIVATE_POLL_DELAY', 0):
+        with patch.object(c, 'OPEN_SETTLE_SECONDS', 0.1):
             blocked = self.run_control('open', '--app', APP)
         self.assertEqual(blocked['code'], 'APP_CONTROL_FOREGROUND_REQUIRED')
         self.assertEqual(blocked['foregroundApp'], 'com.apple.springboard')
@@ -624,7 +624,7 @@ class ControlTests(unittest.TestCase):
             self.run_control('close', '--session', blocked['session'])
         checks = {'n': 0}
         original_call = self.fake.call
-        def settling_call(method, params=None):
+        def settling_call(method, params=None, **kwargs):
             if method == 'device_info':
                 checks['n'] += 1
                 self.fake.front = 'com.swiftsim.companion' if checks['n'] == 2 else APP
@@ -633,6 +633,58 @@ class ControlTests(unittest.TestCase):
             settled = self.run_control('open', '--app', APP)
         self.assertEqual(settled['outcome'], 'session-open')
         self.assertEqual(settled['app'], APP)
+
+    def test_first_approved_open_waits_through_cold_foreground_with_one_activation(self):
+        request = self.request()
+        authority = 'a' * 64
+        audience = '00000000-0000-4000-8000-000000000001'
+        self.run_control('request-approve', '--request', request, '--authority', authority,
+                         '--audience', audience, '--minutes', '10')
+        self.fake.calls.clear()
+        clock = [10.0]
+        companion = 'com.seaandsea.SwiftSimCompanion'
+        front = iter([companion, companion, 'com.apple.springboard', None, companion, APP])
+        original_call = self.fake.call
+
+        def cold_call(method, params=None, **kwargs):
+            if method == 'device_info':
+                self.fake.front = next(front, APP)
+            if method == 'page_source':
+                self.assertEqual(self.fake.front, APP)
+            result = original_call(method, params, **kwargs)
+            if method == 'activate_app':
+                raise TimeoutError("The phone launched the app but the activation response was lost")
+            return result
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with patch.object(self.fake, 'call', side_effect=cold_call), \
+                patch.object(c.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(c.time, 'sleep', side_effect=advance):
+            opened = self.run_control('open', '--app', APP, '--request', request, '--authority', authority)
+        self.assertEqual(opened['outcome'], 'session-open')
+        self.assertEqual(opened['app'], APP)
+        methods = [method for method, _ in self.fake.calls]
+        self.assertEqual(methods.count('activate_app'), 1)
+        self.assertEqual(methods.count('page_source'), 1)
+        self.assertGreater(methods.index('page_source'), 5)
+        saved = c.private_read(self.root / 'request.json')
+        self.assertEqual(saved['state'], 'consumed')
+        self.assertEqual(saved['leaseEndsAt'], c.private_read(self.root / 'session.json')['expiresAt'])
+
+    def test_locked_phone_cannot_activate_or_consume_first_approval(self):
+        request = self.request()
+        authority = 'a' * 64
+        self.run_control('request-approve', '--request', request, '--authority', authority,
+                         '--audience', '00000000-0000-4000-8000-000000000001', '--minutes', '10')
+        self.fake.calls.clear()
+        self.fake.locked = True
+        self.code('FOREGROUND_REQUIRED', lambda: self.run_control(
+            'open', '--app', APP, '--request', request, '--authority', authority))
+        self.assertEqual([method for method, _ in self.fake.calls], ['device_info'])
+        self.assertEqual(c.private_read(self.root / 'request.json')['state'], 'approved')
+        self.assertFalse((self.root / 'session.json').exists())
 
     def test_screen_and_screenshot_recover_null_foreground_while_unlocked_without_touching_input(self):
         opened = self.opened()
@@ -689,7 +741,7 @@ class ControlTests(unittest.TestCase):
         self.fake.front = 'com.apple.springboard'
         self.fake.calls = []
         original_call = self.fake.call
-        def activate_restores(method, params=None):
+        def activate_restores(method, params=None, **kwargs):
             if method == 'activate_app' and params and params.get('bundle_id') == APP:
                 self.fake.front = APP
             return original_call(method, params)
