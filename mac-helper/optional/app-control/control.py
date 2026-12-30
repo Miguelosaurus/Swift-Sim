@@ -707,7 +707,11 @@ def execute(args, root, provider_factory=Provider):
     if not check_root(root, create=a.command in ["pair", "configure"]):
         if a.command == "status": return {"outcome": "disabled", "configured": False, "backgroundWorker": False}
         fail("NOT_CONFIGURED")
-    with exclusive(root, wait_seconds=30 if a.command in ["request-cancel", "close"] else 0):
+    # Phone preflight, a tap and agent status polling can overlap. Serialize
+    # these within Companion's HTTP budgets. Never queue app input or launch.
+    wait = {"request-cancel": 30, "close": 30, "request-ready": 3,
+            "request-get": 8, "request-approve": 8}.get(a.command, 0)
+    with exclusive(root, wait_seconds=wait):
         if a.command.startswith("request-"): return testing_request(root, a, provider_factory)
         if a.command == "status":
             configured = (root / "profile.json").exists()
@@ -812,6 +816,8 @@ def execute(args, root, provider_factory=Provider):
                 testing_request(root, a)
                 a.command = saved_command
                 request = private_read(root / "request.json")
+                # A status lookup can also resolve the previous, finished test.
+                if not request_matches(request, a): fail("REQUEST_REQUIRED")
                 reopening_request = request["state"] == "consumed" and request.get("sessionReleased") is True
                 if request["state"] != "approved" and not reopening_request: fail("APPROVAL_REQUIRED")
                 if request["deviceId"] != profile["deviceId"]: fail("DEVICE_CHANGED")

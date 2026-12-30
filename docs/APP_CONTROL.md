@@ -45,6 +45,8 @@ Requires the bounded **Swift Sim App Testing** runner, a completed `app-control 
    - On a cold start, Swift Sim opens the testing app to prepare UI Automation. If iOS asks for its system passcode, complete that prompt in the testing app. Swift Sim then confirms the agent’s request when it returns. If iOS leaves the testing app in front, open Swift Sim again after preparation.
 5. Tap **Stop testing** in Swift Sim (or **Stop Server** in the testing app's notification) anytime to end control immediately.
 
+If the connection drops while you approve or stop testing, Swift Sim checks that same request on the paired Mac. It only shows success when the Mac confirms the change. If the result is still uncertain, tap **Retry** to check the approval, or use **Stop Server** on the iPhone to stop testing. A short retry for the same app, request and duration can reuse your recent authentication.
+
 ### Manual session (stock iCTRL or without notification approval)
 
 Start the testing runner on your iPhone, verify pairing and reachability (`swift-sim app-control status` and `swift-sim app-control check`), and let your agent open a session directly (`swift-sim app-control open --app <bundle-id>`). Stock iCTRL does not support the adjustable notification-approval flow.

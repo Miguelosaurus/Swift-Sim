@@ -1274,7 +1274,7 @@ private struct DeviceBuildView: View {
                 .accessibilityIdentifier("installBuildButton")
             }
 
-            if let message = sessionStore.deviceBuildActionMessage {
+            if !installationStatus.isInstalled, let message = sessionStore.deviceBuildActionMessage {
                 VStack(spacing: 0) {
                     Text(SupportIssue.installMessage(message))
                         .font(.caption.weight(.medium))

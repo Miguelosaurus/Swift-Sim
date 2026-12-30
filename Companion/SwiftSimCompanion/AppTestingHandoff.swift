@@ -132,3 +132,58 @@ struct AppTestingPushTarget: Hashable {
         self.allowOnOpen = allowOnOpen
     }
 }
+
+extension AppTestingRequest {
+    enum ApprovalError: Error, Equatable {
+        case expired
+        case authenticationFailed
+        case presentationInactive
+        case helperUpdateRequired
+        case runnerPreparationRequired
+        case runnerDurationMismatch(actualMinutes: Int? = nil)
+    }
+    enum ApprovalStage: Equatable { case checking, authenticating, sending }
+    enum RunnerState: Equatable {
+        case ready(expiresAt: TimeInterval?)
+        case preparationRequired(expiresAt: TimeInterval?)
+        case durationMismatch(expiresAt: TimeInterval?, actualMinutes: Int? = nil)
+
+        var expiresAt: TimeInterval? {
+            switch self {
+            case .ready(let value), .preparationRequired(let value), .durationMismatch(let value, _): return value
+            }
+        }
+    }
+
+    // A retry may reuse authentication for the same request, app, duration and
+    // pairing. Refreshing the request cannot extend this in-memory authorization.
+    struct Authorization {
+        let requestID: String
+        let app: String
+        let minutes: Int
+        let generation: UInt64
+        let expiresAt: TimeInterval
+
+        init(_ item: AppTestingRequest, generation: UInt64) {
+            requestID = item.id
+            app = item.app
+            minutes = item.minutes ?? 10
+            self.generation = generation
+            expiresAt = min(item.expiresAt, Date().timeIntervalSince1970 + 90)
+        }
+
+        func matches(_ item: AppTestingRequest, generation: UInt64) -> Bool {
+            requestID == item.id && app == item.app && minutes == (item.minutes ?? 10)
+                && self.generation == generation && Date().timeIntervalSince1970 < expiresAt
+        }
+    }
+
+    func confirms(_ action: String, for item: Self) -> Bool {
+        guard isValid, id == item.id, app == item.app else { return false }
+        switch action {
+        case "approve": return isApproved && (minutes ?? 10) == (item.minutes ?? 10)
+        case "cancel": return state == "cancelled" || state == "closed"
+        default: return false
+        }
+    }
+}

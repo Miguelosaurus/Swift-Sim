@@ -121,6 +121,7 @@ final class SessionStore: ObservableObject {
     private var installHandoffDeadline: Date = .distantPast
     private var currentSourceBuildRequestKeys: [String: String] = [:]
     private var pairingRevision: UInt64 = 0
+    private var helperRefresh: (revision: UInt64, task: Task<Void, Never>)?
     private var pairingAttemptRevision: UInt64 = 0
     private var connectionChecksRevision: UInt64 = 0
     private var deviceBuildViewRevision: UInt64 = 0
@@ -139,7 +140,11 @@ final class SessionStore: ObservableObject {
             Task { await refreshHelperStatus() }
         }
         self.activity.onOpenEvent = { [weak self] event in await self?.openActivityEvent(event) }
-        self.activity.onActivePoll = { [weak self] in await self?.syncManagedAppsFromMac() }
+        self.activity.onActivePoll = { [weak self] in
+            guard let self else { return }
+            if self.helperStatus == .online && self.activity.errorMessage == nil { await self.syncManagedAppsFromMac() }
+            else { await self.refreshHelperStatus() }
+        }
         self.activity.onForegroundEvent = { [weak self] event in
             let kind: LibraryActionNotice.Kind = event.isAttention ? .error : event.kind == "queued" ? .information : .success
             self?.showLibraryAction(event.isAttention ? "\(event.targetAppName ?? "Your app") needs attention. Ask your agent to check this update." : event.message.isEmpty ? event.title : "\(event.title). \(event.message)", kind: kind, dismissAfter: 7, supportIssue: event.isAttention ? event.supportIssue : nil)
@@ -494,7 +499,7 @@ final class SessionStore: ObservableObject {
         let pairingSnapshot = pairingRevision
         do {
             let decoded = try await fetchDeviceBuildStatus(
-                urls: preferredDeviceBuildURLs(
+                buildID: build.id, urls: preferredDeviceBuildURLs(
                     direct: build.statusURL,
                     paired: pairedMac?.buildStatusURL(build.id)
                 )
@@ -528,7 +533,8 @@ final class SessionStore: ObservableObject {
     func recordBuildStatusError(_ error: Error, now: Date = Date()) {
         // iOS can interrupt this refresh while it takes over the installer,
         // especially when the app being replaced is Swift Sim itself.
-        guard !isStartingInstallation, now >= installHandoffDeadline else { return }
+        guard !isStartingInstallation, now >= installHandoffDeadline,
+              !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
         deviceBuildLoadError = error.localizedDescription
     }
 
@@ -574,7 +580,7 @@ final class SessionStore: ObservableObject {
         let cached = managedApps.lazy.flatMap(\.builds).first(where: { $0.id == build.id })
         let saved = Self.resolvedInstallationState(status: status, cached: cached)
         if let cached, let inventory = currentBuildInstalledApp {
-            return inventory.installationStatus(version: cached.version, build: cached.buildNumber, saved: saved)
+            return cached.resolvingInventory(inventory, saved: saved)
         }
         return saved
     }
@@ -624,6 +630,8 @@ final class SessionStore: ObservableObject {
             return false
         }
         // Opening the URL is a request, never proof of installation.
+        deviceBuildViewRevision &+= 1
+        managedAppsRevision &+= 1
         installHandoffDeadline = Date().addingTimeInterval(30)
         updateManagedBuild(attempt.build.id) { $0.markingInstallRequested() }
         deviceBuildStatus = deviceBuildStatus?.markingInstallRequested()
@@ -646,14 +654,14 @@ final class SessionStore: ObservableObject {
         request.setValue("1", forHTTPHeaderField: "X-Swift-Sim-Companion-Install")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? jsonDecoder.decode(DeviceBuildStatus.self, from: data),
+              let decoded = try? jsonDecoder.decode(DeviceBuildStatus.self, from: data), decoded.id == build.id,
               Self.deviceBuildResponseIsCurrent(
                 current: currentDeviceBuild,
                 expected: build,
                 currentRevision: deviceBuildViewRevision,
                 expectedRevision: viewRevision
               ) else {
-            if Self.deviceBuildResponseIsCurrent(
+            if !currentBuildIsInstalled, Self.deviceBuildResponseIsCurrent(
                 current: currentDeviceBuild,
                 expected: build,
                 currentRevision: deviceBuildViewRevision,
@@ -663,6 +671,8 @@ final class SessionStore: ObservableObject {
             }
             return
         }
+        guard !currentBuildIsInstalled else { return }
+        managedAppsRevision &+= 1
         deviceBuildStatus = decoded
         deviceBuildLoadError = nil
         upsertManagedBuild(ManagedBuild(session: build, status: decoded))
@@ -743,7 +753,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func fetchDeviceBuildStatus(
-        urls: [URL]
+        buildID: String, urls: [URL]
     ) async throws -> DeviceBuildStatus {
         var lastError: Error = SessionStoreRequestError.noReachableSource
         for url in urls {
@@ -755,10 +765,11 @@ final class SessionStore: ObservableObject {
                     lastError = SessionStoreRequestError.unexpectedResponse
                     continue
                 }
-                return try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
-            } catch is CancellationError {
-                throw CancellationError()
+                let status = try jsonDecoder.decode(DeviceBuildStatus.self, from: data)
+                guard status.id == buildID else { throw SessionStoreRequestError.unexpectedResponse }
+                return status
             } catch {
+                try Task.checkCancellation()
                 lastError = error
             }
         }
@@ -1008,10 +1019,22 @@ final class SessionStore: ObservableObject {
             return
         }
         let revision = pairingRevision
+        if let refresh = helperRefresh, refresh.revision == revision {
+            await refresh.task.value
+            return
+        }
+        let task = Task { await checkHelper(mac, revision: revision) }
+        helperRefresh = (revision, task)
+        await task.value
+    }
 
-        if helperStatus != .checking { helperStatus = .checking }
+    private func checkHelper(_ mac: PairedMac, revision: UInt64) async {
+        defer { if helperRefresh?.revision == revision { helperRefresh = nil } }
+        // Keep a confirmed connection visible during routine background checks.
+        if helperStatus == .notPaired { helperStatus = .checking }
         do {
-            let (data, response) = try await transportSession.data(from: mac.statusURL)
+            let request = URLRequest(url: mac.statusURL, timeoutInterval: 8)
+            let (data, response) = try await transportSession.data(for: request)
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard Self.pairingResponseIsCurrent(
                 current: pairedMac,
@@ -1026,19 +1049,16 @@ final class SessionStore: ObservableObject {
             }
             let decoded = try jsonDecoder.decode(PairingStatus.self, from: data)
             let updatedMac = mac.updated(name: decoded.macName)
-            if updatedMac != mac {
+            if updatedMac.displayName != mac.displayName || (mac.lastSeenAt?.timeIntervalSinceNow ?? -.infinity) <= -60 {
                 pairedMac = updatedMac
                 _ = savePairedMac()
             }
             if helperStatus != .online { helperStatus = .online }
             await syncManagedAppsFromMac(expectedMac: updatedMac, pairingRevision: revision)
         } catch {
-            guard Self.pairingResponseIsCurrent(
-                current: pairedMac,
-                expected: mac,
-                currentRevision: pairingRevision,
-                expectedRevision: revision
-            ) else { return }
+            guard !(error is CancellationError), (error as? URLError)?.code != .cancelled,
+                  Self.pairingResponseIsCurrent(current: pairedMac, expected: mac,
+                    currentRevision: pairingRevision, expectedRevision: revision) else { return }
             if helperStatus != .offline { helperStatus = .offline }
         }
     }
@@ -2221,8 +2241,8 @@ struct ManagedApp: Identifiable, Codable, Equatable {
     }
 
     func installationStatus(for build: ManagedBuild) -> InstallationState {
-        recentInstalledApp?.installationStatus(version: build.version, build: build.buildNumber, saved: build.installationStatus)
-            ?? build.installationStatus
+        guard let inventory = recentInstalledApp else { return build.installationStatus }
+        return build.resolvingInventory(inventory, saved: build.installationStatus)
     }
 
     var recentDetectedBuild: DetectedDebugBuild? {
@@ -2291,8 +2311,8 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
     let state: String
     let createdAt: Date
     let expiresAt: Date?
-    let installationState: String
-    let installRequestedAt: Date?
+    private(set) var installationState: String
+    private(set) var installRequestedAt: Date?
     let verifiedAt: Date?
     let verifiedDevices: [VerifiedDevice]
     let installationSource: String?
@@ -2301,7 +2321,7 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
     let configuration: String?
     let launchConfirmedAt: Date?
     let lastSeenAt: Date?
-    let lastOpened: Date
+    private(set) var lastOpened: Date
 
     var session: DeviceBuildSession {
         DeviceBuildSession(id: id, token: token, baseURL: URL(string: baseURLString)!)
@@ -2319,6 +2339,14 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
     var installationStatus: InstallationState {
         if SessionStore.isRunningAppBuild(bundleIdentifier: bundleIdentifier, version: version, build: buildNumber) { return .verified }
         return InstallationState(serverValue: installationState)
+    }
+
+    func resolvingInventory(_ inventory: InstalledAppObservation, saved: InstallationState) -> InstallationState {
+        // A phone snapshot can predate an update even during its freshness window.
+        if SessionStore.isRunningAppBuild(bundleIdentifier: bundleIdentifier, version: version, build: buildNumber) { return .verified }
+        if saved.isInstalled, let receipt = installationUpdatedAt ?? lastSeenAt ?? launchConfirmedAt ?? verifiedAt,
+           let observed = SwiftSimISO8601.date(from: inventory.observedAt), observed < receipt { return saved }
+        return inventory.installationStatus(version: version, build: buildNumber, saved: saved)
     }
 
     var isPreparing: Bool {
@@ -2428,87 +2456,11 @@ struct ManagedBuild: Identifiable, Codable, Equatable {
     }
 
     func markingInstallRequested() -> ManagedBuild {
-        ManagedBuild(
-            id: id,
-            token: token,
-            baseURLString: baseURLString,
-            appID: appID,
-            displayName: displayName,
-            bundleIdentifier: bundleIdentifier,
-            teamID: teamID,
-            version: version,
-            buildNumber: buildNumber,
-            state: state,
-            createdAt: createdAt,
-            expiresAt: expiresAt,
-            installationState: ["verified", "launch-confirmed"].contains(installationState) ? installationState : "requested",
-            installRequestedAt: Date(),
-            verifiedAt: verifiedAt,
-            verifiedDevices: verifiedDevices,
-            lastOpened: Date(),
-            installationSource: installationSource,
-            installationUpdatedAt: installationUpdatedAt,
-            iconDigest: iconDigest,
-            configuration: configuration,
-            launchConfirmedAt: launchConfirmedAt,
-            lastSeenAt: lastSeenAt,
-            origin: origin,
-            deliveryMode: deliveryMode
-        )
-    }
-
-    private init(
-        id: String,
-        token: String,
-        baseURLString: String,
-        appID: String,
-        displayName: String,
-        bundleIdentifier: String,
-        teamID: String,
-        version: String,
-        buildNumber: String,
-        state: String,
-        createdAt: Date,
-        expiresAt: Date?,
-        installationState: String,
-        installRequestedAt: Date?,
-        verifiedAt: Date?,
-        verifiedDevices: [VerifiedDevice],
-        lastOpened: Date,
-        installationSource: String? = nil,
-        installationUpdatedAt: Date? = nil,
-        iconDigest: String? = nil,
-        configuration: String? = nil,
-        launchConfirmedAt: Date? = nil,
-        lastSeenAt: Date? = nil,
-        origin: String? = nil,
-        deliveryMode: String? = nil
-    ) {
-        self.origin = origin
-        self.deliveryMode = deliveryMode
-        self.id = id
-        self.token = token
-        self.baseURLString = baseURLString
-        self.appID = appID
-        self.displayName = displayName
-        self.bundleIdentifier = bundleIdentifier
-        self.teamID = teamID
-        self.version = version
-        self.buildNumber = buildNumber
-        self.state = state
-        self.createdAt = createdAt
-        self.expiresAt = expiresAt
-        self.installationState = installationState
-        self.installRequestedAt = installRequestedAt
-        self.verifiedAt = verifiedAt
-        self.verifiedDevices = verifiedDevices
-        self.installationSource = installationSource
-        self.installationUpdatedAt = installationUpdatedAt
-        self.iconDigest = iconDigest
-        self.configuration = configuration
-        self.launchConfirmedAt = launchConfirmedAt
-        self.lastSeenAt = lastSeenAt
-        self.lastOpened = lastOpened
+        var copy = self
+        if !installationStatus.isInstalled { copy.installationState = "requested" }
+        copy.lastOpened = Date()
+        copy.installRequestedAt = copy.lastOpened
+        return copy
     }
 
     private static func localAppID(bundleIdentifier: String, teamID: String, buildID: String) -> String {
@@ -2556,7 +2508,7 @@ struct DeviceBuildStatus: Decodable, Equatable {
     let signing: DeviceBuildSigning
     let delivery: DeviceBuildDelivery?
     let preserveData: Bool
-    let installation: DeviceBuildInstallation?
+    private(set) var installation: DeviceBuildInstallation?
     let links: DeviceBuildLinks?
 
     var isReady: Bool {
@@ -2572,31 +2524,18 @@ struct DeviceBuildStatus: Decodable, Equatable {
     }
 
     func markingInstallRequested() -> DeviceBuildStatus {
-        DeviceBuildStatus(
-            id: id,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            expiresAt: expiresAt,
-            state: state,
-            configuration: configuration,
-            liveReload: liveReload,
-            app: app,
-            signing: signing,
-            delivery: delivery,
-            preserveData: preserveData,
-            installation: DeviceBuildInstallation(
-                state: ["verified", "launch-confirmed"].contains(installation?.state ?? "") ? installation!.state : "requested",
-                requestedAt: SwiftSimISO8601.string(from: Date()),
-                verifiedAt: installation?.verifiedAt ?? "",
-                devices: installation?.devices ?? [],
-                source: installation?.source,
-                updatedAt: installation?.updatedAt,
-                launchConfirmedAt: installation?.launchConfirmedAt,
-                lastSeenAt: installation?.lastSeenAt
-            ),
-            links: links,
-            origin: origin
+        var copy = self
+        copy.installation = DeviceBuildInstallation(
+            state: installation.flatMap { InstallationState(serverValue: $0.state).isInstalled ? $0.state : nil } ?? "requested",
+            requestedAt: SwiftSimISO8601.string(from: Date()),
+            verifiedAt: installation?.verifiedAt ?? "",
+            devices: installation?.devices ?? [],
+            source: installation?.source,
+            updatedAt: installation?.updatedAt,
+            launchConfirmedAt: installation?.launchConfirmedAt,
+            lastSeenAt: installation?.lastSeenAt
         )
+        return copy
     }
 
     init(cached build: ManagedBuild) {
@@ -2631,38 +2570,6 @@ struct DeviceBuildStatus: Decodable, Equatable {
             lastSeenAt: build.lastSeenAt.map(SwiftSimISO8601.string(from:))
         )
         links = nil
-    }
-
-    private init(
-        id: String,
-        createdAt: String,
-        updatedAt: String,
-        expiresAt: String,
-        state: String,
-        configuration: String?,
-        liveReload: DeviceBuildLiveReload?,
-        app: DeviceBuildApp,
-        signing: DeviceBuildSigning,
-        delivery: DeviceBuildDelivery?,
-        preserveData: Bool,
-        installation: DeviceBuildInstallation?,
-        links: DeviceBuildLinks?,
-        origin: String? = nil
-    ) {
-        self.id = id
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.expiresAt = expiresAt
-        self.state = state
-        self.configuration = configuration
-        self.liveReload = liveReload
-        self.origin = origin
-        self.app = app
-        self.signing = signing
-        self.delivery = delivery
-        self.preserveData = preserveData
-        self.installation = installation
-        self.links = links
     }
 }
 

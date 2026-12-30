@@ -97,4 +97,4 @@ See [Hot Reload Benchmark Plan](internal/plans/HOT_RELOAD_BENCHMARK_PLAN.md) and
 - Run `npm run check:docs` after editing Markdown to verify all relative links.
 - When behavior changes, update the public guide, shared agent skill, helper output, and `CHANGELOG.md` (`Unreleased`) together.
 - Never commit personal Team IDs, signing certificates, device UDIDs, private Tailnet hostnames, real tokens, absolute home paths, `.build/`, or `~/.swift-sim/`.
-- **Toolchain pins:** Node 24, TypeScript 5, Prettier, ESLint's `minimatch` 11.0.5 override, and `serve-sim` are pinned deliberately; qualify compatibility (including real Simulator frames for `serve-sim`) before upgrading.
+- **Toolchain pins:** Node 24, TypeScript 5, Prettier, ESLint's `minimatch` 11.0.10 override, and `serve-sim` are pinned deliberately; qualify compatibility (including real Simulator frames for `serve-sim`) before upgrading.
