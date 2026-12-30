@@ -133,8 +133,8 @@ struct AppTestingPushTarget: Hashable {
     }
 }
 
-extension ActivityCenter {
-    enum TestingApprovalError: Error, Equatable {
+extension AppTestingRequest {
+    enum ApprovalError: Error, Equatable {
         case expired
         case authenticationFailed
         case presentationInactive
@@ -142,8 +142,8 @@ extension ActivityCenter {
         case runnerPreparationRequired
         case runnerDurationMismatch(actualMinutes: Int? = nil)
     }
-    enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
-    enum TestingRunnerState: Equatable {
+    enum ApprovalStage: Equatable { case checking, authenticating, sending }
+    enum RunnerState: Equatable {
         case ready(expiresAt: TimeInterval?)
         case preparationRequired(expiresAt: TimeInterval?)
         case durationMismatch(expiresAt: TimeInterval?, actualMinutes: Int? = nil)
@@ -157,7 +157,7 @@ extension ActivityCenter {
 
     // A retry may reuse authentication for the same request, app, duration and
     // pairing. Refreshing the request cannot extend this in-memory authorization.
-    struct TestingAuthorization {
+    struct Authorization {
         let requestID: String
         let app: String
         let minutes: Int
@@ -177,9 +177,7 @@ extension ActivityCenter {
                 && self.generation == generation && Date().timeIntervalSince1970 < expiresAt
         }
     }
-}
 
-extension AppTestingRequest {
     func confirms(_ action: String, for item: Self) -> Bool {
         guard isValid, id == item.id, app == item.app else { return false }
         switch action {

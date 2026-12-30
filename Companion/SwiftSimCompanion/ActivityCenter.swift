@@ -499,7 +499,10 @@ final class ActivityCenter: ObservableObject {
 
     var testingMacID: String? { cache.installationId }
 
-    private var testingAuthorization: TestingAuthorization?
+    typealias TestingApprovalError = AppTestingRequest.ApprovalError
+    typealias TestingApprovalStage = AppTestingRequest.ApprovalStage
+    typealias TestingRunnerState = AppTestingRequest.RunnerState
+    private var testingAuthorization: AppTestingRequest.Authorization?
 
     func testingRunnerState(_ item: AppTestingRequest, macID: String?) async throws -> TestingRunnerState {
         guard let mac, let macID, macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
@@ -623,7 +626,7 @@ final class ActivityCenter: ObservableObject {
             testingAuthorization = nil
             progress(.authenticating)
             try await requireTestingAuthentication(current, isPresented: isPresented, authenticate: authenticate)
-            testingAuthorization = TestingAuthorization(current, generation: expected)
+            testingAuthorization = AppTestingRequest.Authorization(current, generation: expected)
         }
         // LocalAuthentication may return before its system sheet yields the
         // key window. Briefly wait for the original approval screen to return.
