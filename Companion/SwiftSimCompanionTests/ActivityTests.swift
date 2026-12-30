@@ -487,6 +487,8 @@ final class ActivityTests: XCTestCase {
         let extendedExpiry = Date().timeIntervalSince1970 + 300
         let item = AppTestingRequest(id: id, app: "dev.fixture.app", name: "Fixture",
                                      expiresAt: initialExpiry, state: "pending", minutes: 10)
+        var storedRequest = item
+        var expiryUpdates: [TimeInterval] = []
         var readinessChecks = 0
         var authentications = 0
         var posts = 0
@@ -495,12 +497,13 @@ final class ActivityTests: XCTestCase {
                 readinessChecks += 1
                 // Check 1 (pre-check): cold with extended expiry. Check 2 (after return): briefly still cold. Check 3: ready.
                 let outcome = readinessChecks < 3 ? "runner-preparation-required" : "runner-ready"
-                let payload: [String: Any] = ["macID": "installation-one", "outcome": outcome, "expiresAt": extendedExpiry]
+                if readinessChecks == 1 { storedRequest.expiresAt = extendedExpiry }
+                let payload: [String: Any] = ["macID": "installation-one", "outcome": outcome, "expiresAt": storedRequest.expiresAt]
                 return (try JSONSerialization.data(withJSONObject: payload), self.response(request))
             }
             if request.httpMethod == "POST" {
                 posts += 1
-                return try self.receipt(request, item: item)
+                return try self.receipt(request, item: storedRequest)
             }
             return (try self.feed([]), self.response(request))
         })
@@ -515,12 +518,18 @@ final class ActivityTests: XCTestCase {
             macID: "installation-one",
             afterPreparation: true,
             isPresented: { true },
-            authenticate: { _ in authentications += 1; return true },
-            sleep: { _ in }
+            authenticate: { _ in
+                XCTAssertEqual(expiryUpdates, [extendedExpiry])
+                authentications += 1
+                return true
+            },
+            sleep: { _ in },
+            onExpiry: { expiryUpdates.append($0) }
         ) { _ in }
         XCTAssertEqual(readinessChecks, 3)
         XCTAssertEqual(authentications, 1)
         XCTAssertEqual(posts, 1)
+        XCTAssertEqual(approved.state, "approved")
         XCTAssertEqual(approved.expiresAt, extendedExpiry)
     }
 
