@@ -456,6 +456,45 @@ class ControlTests(unittest.TestCase):
         finally:
             origin.shutdown();destination.shutdown();origin.server_close();destination.server_close()
             for thread in threads:thread.join(timeout=2)
+    def test_phone_status_readiness_and_approval_wait_for_an_inflight_check(self):
+        request = self.request()
+        scope = ['--request', request, '--authority', 'a'*64, '--audience', '00000000-0000-4000-8000-000000000001']
+        for command, expected in [('request-get', 'request-pending'), ('request-ready', 'runner-ready'),
+                                  ('request-approve', 'request-approved')]:
+            with self.subTest(command=command):
+                started, release = threading.Event(), threading.Event()
+                def hold():
+                    with c.exclusive(self.root):
+                        started.set()
+                        release.wait(timeout=2)
+                thread = threading.Thread(target=hold)
+                thread.start()
+                self.assertTrue(started.wait(timeout=1))
+                timer = threading.Timer(0.1, release.set)
+                timer.start()
+                try:
+                    args = [] if command == 'request-get' else ['--minutes', '10']
+                    self.assertEqual(self.run_control(command, *scope, *args)['outcome'], expected)
+                    self.assertTrue(release.is_set())
+                finally:
+                    release.set()
+                    thread.join(timeout=2)
+                    timer.join(timeout=2)
+        self.assertFalse((self.root / 'session.json').exists())
+        self.assertNotIn('activate_app', [method for method, _ in self.fake.calls])
+
+    def test_closed_request_cannot_consume_a_new_approval_for_the_same_app(self):
+        old = self.request()
+        scope = ['--authority', 'a'*64]
+        phone = ['--audience', '00000000-0000-4000-8000-000000000001']
+        self.run_control('request-cancel', '--request', old, *scope, *phone)
+        new = self.run_control('request-create', '--app', APP, '--name', 'Next', *scope, *phone)['request']['id']
+        self.run_control('request-approve', '--request', new, *scope, *phone)
+        self.code('REQUEST_REQUIRED', lambda: self.run_control('open', '--app', APP, '--request', old, *scope))
+        self.assertFalse((self.root / 'session.json').exists())
+        self.assertNotIn('activate_app', [method for method, _ in self.fake.calls])
+        self.assertEqual(self.run_control('request-get', '--request', new, *scope)['outcome'], 'request-approved')
+
     def test_local_lock_prevents_overlapping_commands(self):
         self.configure()
         with c.exclusive(self.root):self.code('SESSION_BUSY',lambda:self.run_control('status'))
@@ -468,7 +507,7 @@ class ControlTests(unittest.TestCase):
         thread=threading.Thread(target=action);thread.start();self.assertTrue(started.wait(timeout=1))
         timer=threading.Timer(0.15,release.set);timer.start()
         try:
-            # Ordinary work still fails immediately; only shutdown opts into waiting.
+            # Ordinary work still fails immediately; shutdown waits for a safe stop.
             self.code('SESSION_BUSY',lambda:self.run_control('status'))
             result=self.run_control('request-cancel','--request',request,'--authority','a'*64,'--audience','00000000-0000-4000-8000-000000000001')
             self.assertEqual(result['outcome'],'request-cancelled');self.assertTrue(release.is_set())

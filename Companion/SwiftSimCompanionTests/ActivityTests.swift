@@ -87,7 +87,7 @@ final class ActivityTests: XCTestCase {
             if request.httpMethod == "POST" {
                 XCTAssertEqual(request.url?.lastPathComponent, item.id)
                 steps.append("approved")
-                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                return try self.receipt(request, item: item)
             }
             if let ready = self.testingRunnerResponse(request) { return ready }
             if request.url?.path.contains("/app-testing/") == true {
@@ -142,10 +142,150 @@ final class ActivityTests: XCTestCase {
         return (Data(#"{"macID":"installation-one","outcome":"\#(outcome)"}"#.utf8), response(request))
     }
 
+    private func receipt(_ request: URLRequest, item: AppTestingRequest, state: String = "approved") throws -> (Data, HTTPURLResponse) {
+        var details = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])
+        details["state"] = state
+        let data = try JSONSerialization.data(withJSONObject: ["macID": "installation-one", "request": details,
+            "outcome": "request-\(state)", "maximumSeconds": 3600])
+        return (data, response(request))
+    }
+
+    @MainActor
+    func testLostApprovalReplyChecksExactReceiptOnceWithoutReposting() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
+        var steps: [String] = []
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.url?.lastPathComponent == "activity" { return (try self.feed([]), self.response(request)) }
+            XCTAssertEqual(request.url?.lastPathComponent, item.id)
+            if let ready = self.testingRunnerResponse(request) { return ready }
+            if request.httpMethod == "POST" {
+                steps.append("post")
+                throw URLError(.networkConnectionLost)
+            }
+            steps.append("read")
+            return try self.receipt(request, item: item, state: "consumed")
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        await center.refresh()
+        let confirmed = try await center.approveTesting(item, macID: "installation-one", isPresented: { true },
+            authenticate: { _ in steps.append("auth"); return true }) { _ in }
+        XCTAssertEqual(confirmed.state, "consumed")
+        XCTAssertEqual(steps, ["auth", "post", "read"])
+    }
+
+    @MainActor
+    func testInterruptedStopRequiresMatchingTerminalReceiptWithoutSendingAnotherStop() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "consumed", minutes: 10)
+        for state in ["consumed", "closed", "cancelled"] {
+            var operations: [String] = []
+            let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+                if request.url?.lastPathComponent == "activity" { return (try self.feed([]), self.response(request)) }
+                XCTAssertEqual(request.url?.lastPathComponent, item.id)
+                operations.append(request.httpMethod ?? "")
+                if request.httpMethod == "POST" { throw URLError(.timedOut) }
+                return try self.receipt(request, item: item, state: state)
+            })
+            center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+            await center.refresh()
+            do {
+                try await center.cancelTesting(item, macID: "installation-one")
+                XCTAssertNotEqual(state, "consumed")
+            } catch let error as URLError {
+                XCTAssertEqual(state, "consumed")
+                XCTAssertEqual(error.code, .timedOut)
+            }
+            XCTAssertEqual(operations, ["POST", "GET"])
+        }
+    }
+
+    @MainActor
+    func testApprovalRejectsMismatchedDurationAppStateAndMissingReceipt() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
+        for scenario in ["duration", "app", "state", "missing", "lost"] {
+            let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+                if request.url?.lastPathComponent == "activity" { return (try self.feed([]), self.response(request)) }
+                if let ready = self.testingRunnerResponse(request) { return ready }
+                if scenario == "missing" {
+                    return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                }
+                if scenario == "lost", request.httpMethod == "POST" { throw URLError(.timedOut) }
+                let other = AppTestingRequest(id: item.id, app: scenario == "app" ? "dev.other.app" : item.app,
+                    name: item.name, expiresAt: item.expiresAt, state: "pending",
+                    minutes: ["duration", "lost"].contains(scenario) ? 60 : item.minutes)
+                return try self.receipt(request, item: other, state: scenario == "state" ? "pending" : "approved")
+            })
+            center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+            await center.refresh()
+            do {
+                _ = try await center.approveTesting(item, macID: "installation-one", isPresented: { true },
+                    authenticate: { _ in true }) { _ in }
+                XCTFail("Invalid receipt confirmed: \(scenario)")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, scenario == "lost" ? .timedOut : .badServerResponse)
+            }
+        }
+    }
+
+    @MainActor
+    func testTestingNotificationJoinsFirstFeedAndAllowSharesOnlyAnInFlightProbe() async throws {
+        let (store, name) = defaults()
+        defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: UUID().uuidString.lowercased(), app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 10)
+        var feeds = 0
+        var probes = 0
+        var releaseFeed: CheckedContinuation<Void, Never>?
+        var releaseProbe: CheckedContinuation<Void, Never>?
+        let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
+            if request.url?.lastPathComponent == "activity" {
+                feeds += 1
+                if feeds == 1 { await withCheckedContinuation { releaseFeed = $0 } }
+                return (try self.feed([]), self.response(request))
+            }
+            if let ready = self.testingRunnerResponse(request) {
+                probes += 1
+                if probes == 1 { await withCheckedContinuation { releaseProbe = $0 } }
+                return ready
+            }
+            return try self.receipt(request, item: item, state: request.httpMethod == "POST" ? "approved" : "pending")
+        })
+        center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
+        let poll = Task { await center.refresh() }
+        while releaseFeed == nil { await Task.yield() }
+        Task { @MainActor in releaseFeed?.resume() }
+        let lookup = try await center.testingRequest(id: item.id, expectedMacID: "installation-one")
+        await poll.value
+        XCTAssertEqual(lookup.request, item)
+        XCTAssertEqual(feeds, 1)
+
+        let preview = Task { try await center.testingRunnerState(item, macID: "installation-one") }
+        while releaseProbe == nil { await Task.yield() }
+        preview.cancel()
+        Task { @MainActor in releaseProbe?.resume() }
+        let result = try await center.approveTesting(item, macID: "installation-one", isPresented: { true },
+            authenticate: { _ in true }) { _ in }
+        _ = await preview.result
+        XCTAssertTrue(result.isApproved)
+        XCTAssertEqual(probes, 1)
+        _ = try await center.testingRunnerState(item, macID: "installation-one")
+        XCTAssertEqual(probes, 2)
+    }
+
     @MainActor
     func testTestingApprovalOnlyPostsAfterDeviceAuthenticationSucceeds() async throws {
         let (store, name) = defaults()
         defer { store.removePersistentDomain(forName: name) }
+        let item = AppTestingRequest(id: "00000000-0000-0000-0000-000000000001", app: "dev.fixture.app", name: "Fixture",
+                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
         var stages: [String] = []
         let center = ActivityCenter(defaults: store, notifications: CompanionNotifications(defaults: store), transport: { request in
             if let ready = self.testingRunnerResponse(request) { return ready }
@@ -155,14 +295,12 @@ final class ActivityTests: XCTestCase {
                 let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
                 XCTAssertEqual(payload?["action"] as? String, "approve")
                 XCTAssertEqual(payload?["minutes"] as? Int, 30)
-                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                return try self.receipt(request, item: item)
             }
             return (try self.feed([]), self.response(request))
         })
         center.connect(to: PairedMac(token: "fixture", baseURL: URL(string: "https://paired.example")!))
         await center.refresh()
-        let item = AppTestingRequest(id: "00000000-0000-0000-0000-000000000001", app: "dev.fixture.app", name: "Fixture",
-                                     expiresAt: Date().timeIntervalSince1970 + 60, state: "pending", minutes: 30)
 
         for authenticate in [ { (_: String) async throws -> Bool in false },
                               { (_: String) async throws -> Bool in throw LAError(.userCancel) } ] {
@@ -265,7 +403,7 @@ final class ActivityTests: XCTestCase {
             if request.httpMethod == "POST" {
                 posts += 1
                 if posts == 1 { throw URLError(.networkConnectionLost) }
-                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                return try self.receipt(request, item: item)
             }
             if request.url?.lastPathComponent == id {
                 var refreshed = item
@@ -311,7 +449,7 @@ final class ActivityTests: XCTestCase {
             if request.httpMethod == "POST" {
                 XCTAssertTrue(presented)
                 posts += 1
-                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                return try self.receipt(request, item: item)
             }
             return (try self.feed([]), self.response(request))
         })
@@ -362,7 +500,7 @@ final class ActivityTests: XCTestCase {
             }
             if request.httpMethod == "POST" {
                 posts += 1
-                return (Data(#"{"macID":"installation-one","outcome":"request-approved"}"#.utf8), self.response(request))
+                return try self.receipt(request, item: item)
             }
             return (try self.feed([]), self.response(request))
         })

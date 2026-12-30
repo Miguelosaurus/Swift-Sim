@@ -58,7 +58,7 @@ struct AppTestingView: View {
 
     private var runnerCheckKey: String? {
         guard !checkingRequest, !approved, !launching, !requestEnded, busy == nil,
-              let request, request.canAllow, pending == nil else { return nil }
+              let request, request.canAllow, pending == nil, approvalToRetry == nil else { return nil }
         return "\(request.id):\(selectedMinutes)"
     }
 

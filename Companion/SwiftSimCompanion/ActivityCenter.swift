@@ -230,6 +230,7 @@ final class ActivityCenter: ObservableObject {
     private var registrationNeeded = false
     private var baselineReceived = false
     private var pendingFullRefresh = false
+    private var feedTask: Task<Void, Never>?
     private var subscriptions: Set<AnyCancellable> = []
     private let defaults: UserDefaults
     private let transport: ((URLRequest) async throws -> (Data, HTTPURLResponse))?
@@ -265,6 +266,11 @@ final class ActivityCenter: ObservableObject {
         let previous = mac
         if let previous { Task { try? await self.request(url: previous.baseURL.appending(path: "api/activity/device/\(self.deviceId)"), method: "DELETE", body: nil, mac: previous) } }
         generation &+= 1
+        testingAuthorization = nil
+        feedTask?.cancel()
+        feedTask = nil
+        for task in runnerChecks.values { task.cancel() }
+        runnerChecks.removeAll()
         isRefreshing = false
         poll?.cancel()
         mac = next
@@ -319,14 +325,22 @@ final class ActivityCenter: ObservableObject {
 
     func refresh(fromBeginning: Bool = false) async {
         guard let mac else { return }
-        if isRefreshing {
+        if let feedTask {
             if fromBeginning { pendingFullRefresh = true }
+            await feedTask.value
             return
         }
         let expected = generation
         isRefreshing = true
+        let task = Task { await loadFeed(mac, expected: expected, fromBeginning: fromBeginning) }
+        feedTask = task
+        await task.value
+    }
+
+    private func loadFeed(_ mac: PairedMac, expected: UInt64, fromBeginning: Bool) async {
         defer {
             if generation == expected {
+                feedTask = nil
                 isRefreshing = false
                 if pendingFullRefresh {
                     pendingFullRefresh = false
@@ -453,7 +467,8 @@ final class ActivityCenter: ObservableObject {
     ) async throws -> (request: AppTestingRequest?, macID: String, busy: AppTestingBusy?, next: AppTestingRequest?) {
         guard let mac else { throw URLError(.userAuthenticationRequired) }
         let expected = generation
-        if cache.installationId == nil { await refresh(fromBeginning: true) }
+        if cache.installationId == nil { await refresh() }
+        try Task.checkCancellation()
         guard isCurrent(mac, expected), let installation = cache.installationId,
               expectedMacID == nil || expectedMacID == installation else { throw URLError(.userAuthenticationRequired) }
         let restoredID = handoff?.matches(app: app, macID: installation) == true ? handoff?.approval?.id : nil
@@ -484,49 +499,6 @@ final class ActivityCenter: ObservableObject {
 
     var testingMacID: String? { cache.installationId }
 
-    enum TestingApprovalError: Error, Equatable {
-        case expired
-        case authenticationFailed
-        case presentationInactive
-        case helperUpdateRequired
-        case runnerPreparationRequired
-        case runnerDurationMismatch(actualMinutes: Int? = nil)
-    }
-    enum TestingApprovalStage: Equatable { case checking, authenticating, sending }
-    enum TestingRunnerState: Equatable {
-        case ready(expiresAt: TimeInterval?)
-        case preparationRequired(expiresAt: TimeInterval?)
-        case durationMismatch(expiresAt: TimeInterval?, actualMinutes: Int? = nil)
-
-        var expiresAt: TimeInterval? {
-            switch self {
-            case .ready(let value), .preparationRequired(let value), .durationMismatch(let value, _): return value
-            }
-        }
-    }
-
-    // A retry may reuse authentication for the same request, app, duration and
-    // pairing. Refreshing the request cannot extend this in-memory authorization.
-    private struct TestingAuthorization {
-        let requestID: String
-        let app: String
-        let minutes: Int
-        let generation: UInt64
-        let expiresAt: TimeInterval
-
-        init(_ item: AppTestingRequest, generation: UInt64) {
-            requestID = item.id
-            app = item.app
-            minutes = item.minutes ?? 10
-            self.generation = generation
-            expiresAt = min(item.expiresAt, Date().timeIntervalSince1970 + 90)
-        }
-
-        func matches(_ item: AppTestingRequest, generation: UInt64) -> Bool {
-            requestID == item.id && app == item.app && minutes == (item.minutes ?? 10)
-                && self.generation == generation && Date().timeIntervalSince1970 < expiresAt
-        }
-    }
     private var testingAuthorization: TestingAuthorization?
 
     func testingRunnerState(_ item: AppTestingRequest, macID: String?) async throws -> TestingRunnerState {
@@ -534,7 +506,28 @@ final class ActivityCenter: ObservableObject {
         return try await fetchTestingRunnerState(item, mac: mac, revision: generation)
     }
 
+    // A tap can arrive while the screen is already checking this exact runner.
+    // Share only a live probe. Never cache a ready result for a later approval.
+    private struct RunnerCheck: Hashable {
+        let requestID: String
+        let minutes: Int
+        let revision: UInt64
+        let installation: String?
+    }
+    private var runnerChecks: [RunnerCheck: Task<TestingRunnerState, Error>] = [:]
+
     private func fetchTestingRunnerState(_ item: AppTestingRequest, mac: PairedMac, revision: UInt64) async throws -> TestingRunnerState {
+        let key = RunnerCheck(requestID: item.id, minutes: item.minutes ?? 10, revision: revision, installation: testingMacID)
+        if let task = runnerChecks[key] { return try await task.value }
+        let task = Task {
+            defer { runnerChecks[key] = nil }
+            return try await probeRunner(item, mac: mac, revision: revision)
+        }
+        runnerChecks[key] = task
+        return try await task.value
+    }
+
+    private func probeRunner(_ item: AppTestingRequest, mac: PairedMac, revision: UInt64) async throws -> TestingRunnerState {
         let url = mac.baseURL.appending(path: "api/app-testing/\(item.id)").appending(queryItems: [
             .init(name: "deviceId", value: deviceId), .init(name: "runnerMinutes", value: String(item.minutes ?? 10)),
         ])
@@ -611,7 +604,11 @@ final class ActivityCenter: ObservableObject {
             progress(.checking)
             let lookup = try await testingRequest(id: item.id, app: item.app, expectedMacID: macID)
             guard let latest = lookup.request else { throw TestingApprovalError.expired }
-            if latest.isApproved { return latest }
+            if latest.isApproved {
+                guard latest.confirms("approve", for: item) else { throw URLError(.badServerResponse) }
+                testingAuthorization = nil
+                return latest
+            }
             current = latest
             current.minutes = item.minutes
         }
@@ -620,6 +617,8 @@ final class ActivityCenter: ObservableObject {
         guard isPresented() else { throw TestingApprovalError.presentationInactive }
         progress(.checking)
         try await requireTestingRunner(&current, mac: mac, revision: expected, afterPreparation: afterPreparation, isPresented: isPresented, sleep: sleep, onExpiry: onExpiry)
+        try Task.checkCancellation()
+        guard isCurrent(mac, expected), macID == testingMacID else { throw URLError(.userAuthenticationRequired) }
         if !retry || testingAuthorization?.matches(current, generation: expected) != true {
             testingAuthorization = nil
             progress(.authenticating)
@@ -644,7 +643,7 @@ final class ActivityCenter: ObservableObject {
         progress(.sending)
         let confirmed = try await respondToTesting(current, action: "approve", mac: mac, revision: expected)
         testingAuthorization = nil
-        return confirmed ?? current
+        return confirmed
     }
 
     private func requireTestingAuthentication(
@@ -675,20 +674,30 @@ final class ActivityCenter: ObservableObject {
     }
 
     @discardableResult
-    private func respondToTesting(_ item: AppTestingRequest, action: String, mac: PairedMac, revision: UInt64) async throws -> AppTestingRequest? {
-        guard item.isValid else { throw URLError(.badURL) }
+    private func respondToTesting(_ item: AppTestingRequest, action: String, mac: PairedMac, revision: UInt64) async throws -> AppTestingRequest {
+        guard item.isValid, let installation = testingMacID else { throw URLError(.badURL) }
         var payload: [String: Any] = ["deviceId": deviceId, "action": action]
         if action == "approve" { payload["minutes"] = item.minutes ?? 10 }
         let body = try JSONSerialization.data(withJSONObject: payload)
-        let data = try await request(url: mac.baseURL.appending(path: "api/app-testing/\(item.id)"), method: "POST", body: body, mac: mac, timeout: action == "cancel" ? 55 : 12)
-        struct Envelope: Decodable { let macID: String; let outcome: String; let request: AppTestingRequest? }
-        let value = try jsonDecoder.decode(Envelope.self, from: data)
-        guard isCurrent(mac, revision), value.macID == cache.installationId,
-              (action == "approve" ? ["request-approved", "request-consumed"].contains(value.outcome) : value.outcome == "request-cancelled") else { throw URLError(.badServerResponse) }
-        if action == "approve", let confirmed = value.request, confirmed.isValid, confirmed.id == item.id {
-            return confirmed
+        let receipt: AppTestingRequest
+        do {
+            let data = try await request(url: mac.baseURL.appending(path: "api/app-testing/\(item.id)"), method: "POST", body: body, mac: mac, timeout: action == "cancel" ? 55 : 12)
+            struct Envelope: Decodable { let macID: String; let outcome: String; let request: AppTestingRequest? }
+            let value = try jsonDecoder.decode(Envelope.self, from: data)
+            guard value.macID == installation, let result = value.request,
+                  value.outcome == "request-" + result.state else { throw URLError(.badServerResponse) }
+            receipt = result
+        } catch let error as URLError where [.networkConnectionLost, .timedOut].contains(error.code) {
+            // An interrupted reply can follow a committed change. Only read back
+            // the exact request. Never repeat the action to learn its outcome.
+            guard !Task.isCancelled, isCurrent(mac, revision), installation == testingMacID,
+                  let latest = try? await testingRequest(id: item.id, app: item.app, expectedMacID: installation).request,
+                  latest.confirms(action, for: item) else { throw error }
+            receipt = latest
         }
-        return nil
+        guard isCurrent(mac, revision), installation == testingMacID,
+              receipt.confirms(action, for: item) else { throw URLError(.badServerResponse) }
+        return receipt
     }
 
     func open(_ requestedEvent: ActivityEvent) async {
