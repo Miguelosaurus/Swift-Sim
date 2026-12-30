@@ -18,6 +18,7 @@ Prerequisites: normal Apple developer support, a private Tailscale network share
    ```
    - Obtain `--device` and `--team-id` from the project and paired device rather than asking the user to copy them.
    - Pass `--bundle-id <existing-runner-id>` when adopting an existing runner so its identity and pairing are preserved.
+   - For an explicitly requested update of an existing setup, check for an active session first. When idle, use `swift-sim app-control setup --reinstall` to keep the recorded device, team and bundle. Use runner `1.98.16-swiftsim.4` for cold starts. iOS can require its own UI Automation passcode.
    - First install requires an Apple developer connection (and a mounted developer image on the iPhone).
 2. **Launch and pair the client over private Tailnet:**
    - Have the user open the testing runner on the iPhone and enable Remote Access when prompted.

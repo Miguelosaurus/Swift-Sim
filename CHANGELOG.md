@@ -4,6 +4,13 @@ Notable changes to Swift Sim are recorded here. The project follows [Semantic Ve
 
 ## Unreleased
 
+## 0.6.28 - 2026-12-29
+
+- Make starting an approved iPhone test more reliable when readiness checks overlap. Wait for the selected app to reach the foreground after a single launch attempt.
+- Recover app focus within the existing session without extending its time limit. Keep each approval tied to its own request.
+- Improve Companion testing approvals, recovery after interrupted replies, Mac reconnection and install status. These iPhone changes require a new Companion build from source.
+- Update a development-only lint dependency.
+
 ## 0.6.27 - 2026-12-17
 
 - Reduce Mac helper overhead across build metadata, session state, activity, and live delivery. Speed up live patch preparation and reuse stable compiled input metadata.
